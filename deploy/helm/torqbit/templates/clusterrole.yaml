@@ -1,0 +1,38 @@
+{{- if .Values.rbac.create }}
+# Strictly read-only: Torqbit never mutates cluster state. Recommendations
+# are emitted as patches and commands for humans or GitOps to apply.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "torqbit.fullname" . }}-readonly
+  labels:
+    {{- include "torqbit.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes, namespaces]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods, nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "torqbit.fullname" . }}-readonly
+  labels:
+    {{- include "torqbit.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "torqbit.fullname" . }}-readonly
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "torqbit.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,104 @@
+image:
+  repository: ghcr.io/torqbit/torqbit
+  tag: ""            # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+# The gateway keeps rate-limit windows in memory: limits apply per replica.
+# Run one replica, or divide your limits by the replica count.
+replicaCount: 1
+
+# Extra arguments for `torqbit serve`.
+args: []
+#  - --providers=k8s,aws
+
+logLevel: info
+logFormat: json
+
+# Secret holding provider keys and team keys, referenced from quotas.yaml as
+# ${VAR}. Create it yourself, e.g.:
+#   kubectl create secret generic torqbit-secrets \
+#     --from-literal=OPENAI_API_KEY=sk-... --from-literal=TEAM_SEARCH_KEY=tb-...
+existingSecret: torqbit-secrets
+
+# Additional plain environment variables.
+env: []
+#  - name: AWS_REGION
+#    value: us-east-1
+
+# Optional Torqbit Cloud. Only aggregated, anonymized metadata is shipped.
+cloud:
+  url: ""
+  # Key in existingSecret that holds TORQBIT_CLOUD_TOKEN.
+  tokenKey: TORQBIT_CLOUD_TOKEN
+
+clusterName: ""
+
+# Contents of quotas.yaml (see the repository's quotas.yaml for every option).
+config:
+  proxy:
+    listen: ":8080"
+    default_upstream: openai
+    cache:
+      enabled: true
+      ttl: 10m
+  upstreams:
+    openai:
+      type: openai
+      base_url: https://api.openai.com
+      api_key: ${OPENAI_API_KEY}
+  teams: []
+  audit:
+    interval: 6h
+    kubernetes:
+      headroom_percent: 25
+      exclude_namespaces: [kube-system, kube-public, kube-node-lease]
+  telemetry:
+    metrics_listen: ":9090"
+
+serviceAccount:
+  create: true
+  name: ""
+  # IRSA / Workload Identity annotations for read-only cloud access, e.g.
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/torqbit-readonly
+  #   iam.gke.io/gcp-service-account: torqbit@project.iam.gserviceaccount.com
+  #   azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+  annotations: {}
+
+rbac:
+  # Read-only ClusterRole: get/list/watch on workloads, nodes and metrics.k8s.io.
+  create: true
+
+service:
+  type: ClusterIP
+  gatewayPort: 8080
+  metricsPort: 9090
+
+# Persist month-to-date budgets across restarts.
+persistence:
+  enabled: false
+  size: 64Mi
+  storageClass: ""
+
+# Extra pod labels. For AKS Workload Identity set:
+#   azure.workload.identity/use: "true"
+podLabels: {}
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "9090"
+  prometheus.io/path: /metrics
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+serviceMonitor:
+  enabled: false
+  interval: 30s

@@ -1,0 +1,11 @@
+Torqbit is running in namespace {{ .Release.Namespace }}.
+
+AI gateway (point your OpenAI / Azure OpenAI SDK base URL here):
+  http://{{ include "torqbit.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.gatewayPort }}
+
+Metrics and latest audit:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "torqbit.fullname" . }} {{ .Values.service.metricsPort }}
+  curl localhost:{{ .Values.service.metricsPort }}/torqbit/v1/audit
+
+Run a one-off audit with patches:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "torqbit.fullname" . }} -- torqbit audit --generate-patches

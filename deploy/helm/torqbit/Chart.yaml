@@ -1,0 +1,9 @@
+apiVersion: v2
+name: torqbit
+description: Privacy-first FinOps and AI cost control agent (read-only auditor + AI token gateway)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [finops, kubernetes, cost, llm, openai, gateway, rightsizing]
+home: https://github.com/torqbit/torqbit
+sources: [https://github.com/torqbit/torqbit]

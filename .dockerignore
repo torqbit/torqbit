@@ -1,0 +1,6 @@
+.git
+bin
+coverage.*
+*.test
+patches
+deploy

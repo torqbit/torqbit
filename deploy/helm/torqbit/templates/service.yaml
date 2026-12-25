@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "torqbit.fullname" . }}
+  labels:
+    {{- include "torqbit.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "torqbit.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: gateway
+      port: {{ .Values.service.gatewayPort }}
+      targetPort: gateway
+    - name: metrics
+      port: {{ .Values.service.metricsPort }}
+      targetPort: metrics

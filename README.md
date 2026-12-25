@@ -1,0 +1,550 @@
+# Torqbit
+
+**Privacy-first FinOps and AI cost control that runs inside your cluster.**
+One static binary. Read-only access. No prompts, secrets or resource names ever leave your network.
+
+```text
+torqbit audit   →  finds idle and over-provisioned Kubernetes pods/nodes, VMs, databases and volumes
+                   across AWS, GCP, Azure and DigitalOcean, with exact $ savings and ready-to-run patches
+torqbit proxy   →  OpenAI / Azure OpenAI / Gemini-compatible gateway with per-team TPM, TPH and
+                   monthly $ budgets, automatic fallback to cheaper models, and prompt caching
+torqbit serve   →  both of the above, plus Prometheus /metrics and periodic audits
+```
+
+---
+
+## Quickstart
+
+### 1. See it work in 10 seconds (no credentials)
+
+```bash
+go run github.com/torqbit/torqbit/cmd/torqbit@latest audit --demo --generate-patches
+```
+
+```text
+Torqbit Cost Audit (demo data)
+Potential savings: $11,836.36/month ($142,036.32/year) across 33 findings; affected spend $15,356.38/month
+
+#   SEV   PROVIDER  CATEGORY            RESOURCE                                       CURRENT                  RECOMMENDED                SAVINGS/MO
+1   HIGH  ai        ai-model-downgrade  team support-triage -> gpt-4o                  gpt-4o                   gpt-4o-mini                $3,358.09
+2   HIGH  azure     database-downsize   rg-crm/sql-crm-prod/crm-archive (Azure SQL)    GeneralPurpose 8 vCores  serverless, auto-pause 1h  $1,472.85
+3   HIGH  aws       database-downsize   orders-replica-analytics (postgres)            db.r5.2xlarge multi-az   db.r5.xlarge               $730.00
+...
+==> k8s/shop/deployment-checkout-api.diff <==
+# Apply with:
+#   kubectl -n shop patch deployment checkout-api --type strategic -p '{"spec":...}'
+--- a/k8s/shop/deployment-checkout-api.yaml
++++ b/k8s/shop/deployment-checkout-api.yaml
+@@ -10,5 +10,5 @@
+       - name: api
+         resources:
+           requests:
+-            cpu: "2"
+-            memory: "4Gi"
++            cpu: "390m"
++            memory: "1116Mi"
+```
+
+The demo data is produced by the same rules as live scans, so the math is real.
+
+### 2. Audit your own infrastructure
+
+```bash
+make build
+./bin/torqbit audit                       # auto-detects kubeconfig, AWS, GCP, Azure and DigitalOcean credentials
+./bin/torqbit audit --providers k8s,aws --output markdown --generate-patches > cost-report.md
+./bin/torqbit audit --output json | jq '.findings[] | select(.severity=="high")'
+./bin/torqbit audit --patch-dir ./patches  # writes one .diff per workload + remediation.sh
+```
+
+Providers without credentials are skipped, never fatal. Torqbit only reads; you review and apply the patches yourself (or commit them via GitOps).
+
+### 3. Put the AI gateway in front of your LLM traffic
+
+```bash
+export OPENAI_API_KEY=sk-...          # the real provider key, only Torqbit knows it
+export TEAM_SEARCH_KEY=tb-search-123  # the key you hand to the search team
+./bin/torqbit proxy --config quotas.yaml
+```
+
+Teams change only the base URL and the key:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://torqbit.torqbit.svc:8080/v1", api_key="tb-search-123")
+client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])
+```
+
+```bash
+# Azure OpenAI SDKs work unchanged too (api-key header or Bearer token):
+curl http://localhost:8080/openai/deployments/prod-gpt4o/chat/completions?api-version=2024-10-21 \
+  -H "api-key: tb-support-456" -d '{"messages":[{"role":"user","content":"hi"}]}'
+```
+
+### 4. Install in Kubernetes
+
+```bash
+kubectl create namespace torqbit
+kubectl -n torqbit create secret generic torqbit-secrets \
+  --from-literal=OPENAI_API_KEY=sk-... --from-literal=TEAM_SEARCH_KEY=tb-search-123
+helm install torqbit deploy/helm/torqbit -n torqbit -f my-values.yaml
+```
+
+The chart creates a ServiceAccount, a **read-only** ClusterRole (get/list/watch on pods, nodes, workloads, HPAs and `metrics.k8s.io`), a ConfigMap holding `quotas.yaml`, a Deployment running `torqbit serve` as non-root with a read-only root filesystem, and a Service exposing `:8080` (gateway) and `:9090` (metrics). Import [`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) into Grafana.
+
+---
+
+## Configuring credentials
+
+### DigitalOcean (auditor)
+
+Torqbit needs a DigitalOcean API token to audit Droplets, managed databases and volumes. It only makes read calls.
+
+**1. Create a token.** In the DigitalOcean control panel, go to **API → Tokens → Generate New Token**.
+- Select **Read** scope only. Torqbit never needs write access.
+- If you use custom scopes, grant read access to account, Droplets, sizes, monitoring, databases and block storage.
+- Copy the token (`dop_v1_...`). It is shown only once.
+
+**2. Give the token to Torqbit.** Torqbit reads it from the first of these that is set:
+
+| Source | Example |
+|---|---|
+| `audit.digitalocean.token` in `quotas.yaml` | `token: ${DIGITALOCEAN_TOKEN}` (the default in the example file) |
+| `DIGITALOCEAN_TOKEN` environment variable | `export DIGITALOCEAN_TOKEN=dop_v1_...` |
+| `DIGITALOCEAN_ACCESS_TOKEN` environment variable | the variable `doctl` users often already have set |
+
+Keep the token in the environment or a Kubernetes Secret, not as plain text in `quotas.yaml`.
+
+**3. Run it locally.**
+
+```bash
+export DIGITALOCEAN_TOKEN=dop_v1_...
+./bin/torqbit audit --providers do
+```
+
+The provider table should show `do  ok`. If it shows `skipped`, the note says why:
+- `DIGITALOCEAN_TOKEN not set`: no token was found.
+- `token rejected`: the token is wrong, expired or revoked.
+
+**4. Run it in Kubernetes.** Add the token to the Secret the chart loads into the pod. No change to `values.yaml` is needed, because an empty `audit.digitalocean.token` falls back to the environment variable.
+
+```bash
+kubectl -n torqbit create secret generic torqbit-secrets \
+  --from-literal=DIGITALOCEAN_TOKEN=dop_v1_... \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n torqbit rollout restart deploy/torqbit
+```
+
+`kubectl apply` replaces the whole Secret. If it already holds other keys (provider or team keys), pass them again with more `--from-literal` flags.
+
+**Notes:**
+- **Droplet CPU:** Droplet utilization comes from DigitalOcean Monitoring, so the metrics agent must be installed on each Droplet. Droplets without it are skipped.
+- **Managed databases:** utilization is read from each cluster's metrics endpoint on port 9273. Torqbit must be able to reach that endpoint over the network (for example, by running in the same VPC). If it can't, database findings are skipped and the run is not affected.
+- **DOKS nodes:** Droplets tagged `k8s` are left to the Kubernetes scanner.
+
+### Azure (auditor)
+
+Torqbit audits these Azure resources with read-only access:
+
+| Resource | Flagged when |
+|---|---|
+| Virtual Machines (running; scale-set and AKS-managed VMs excluded) | average `Percentage CPU` < 5% over 7 days |
+| Azure Database for PostgreSQL and MySQL Flexible Server | CPU < 10%, or no active connections |
+| Azure SQL Database (provisioned vCore) | CPU < 10%, or no successful connections |
+| Managed disks | state `Unattached` |
+
+**1. Create a read-only identity.** The built-in **Reader** role is enough. It includes reading Azure Monitor metrics.
+
+```bash
+az ad sp create-for-rbac --name torqbit-auditor --role Reader \
+  --scopes /subscriptions/<subscription-id>
+```
+
+The output contains `appId`, `password` and `tenant`. To cover several subscriptions, add more `--scopes`, or assign Reader on a management group.
+
+**2. Give the credentials to Torqbit.** Torqbit uses the standard Azure SDK credential chain. Nothing goes in `quotas.yaml`, and the first method that works is used:
+
+| Method | Set | Typical use |
+|---|---|---|
+| Service principal with a secret | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | any cluster or CI |
+| Service principal with a certificate | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_CERTIFICATE_PATH` | any cluster or CI |
+| AKS Workload Identity | injected by AKS (see step 5) | AKS, no secrets |
+| Managed identity | nothing; pass `--providers azure` | Azure VMs |
+| Azure CLI login | `az login` | your laptop |
+
+Auto-detection covers every method except managed identity. Probing for a managed identity would stall for seconds off Azure, so on an Azure VM name the provider with `--providers azure`.
+
+**3. Choose subscriptions.** Torqbit uses the first of these that is set:
+1. `audit.azure.subscriptions` in `quotas.yaml`
+2. `AZURE_SUBSCRIPTION_ID`
+3. every enabled subscription the identity can read
+
+**4. Run it locally.**
+
+```bash
+az login
+./bin/torqbit audit --providers azure
+```
+
+The provider table should show `azure  ok`. If it shows something else:
+
+| Status / message | Fix |
+|---|---|
+| `skipped` with `no Azure credentials found` | set one of the methods from step 2 |
+| `skipped` with `provider credentials not configured: ...` | the credential could not get a token; check tenant, client ID and secret |
+| `error` with `AuthorizationFailed` | the identity lacks Reader on that subscription |
+| `error` with `no enabled subscriptions` | assign Reader, or set `audit.azure.subscriptions` |
+
+**5. Run it in Kubernetes.** You can use a service principal secret or AKS Workload Identity.
+
+*With a service principal*, add its values to the Secret the chart loads:
+
+```bash
+kubectl -n torqbit create secret generic torqbit-secrets \
+  --from-literal=AZURE_TENANT_ID=<tenant> \
+  --from-literal=AZURE_CLIENT_ID=<appId> \
+  --from-literal=AZURE_CLIENT_SECRET=<password> \
+  --from-literal=AZURE_SUBSCRIPTION_ID=<subscription-id> \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n torqbit rollout restart deploy/torqbit
+```
+
+`kubectl apply` replaces the whole Secret. If it already holds other keys, pass them again with more `--from-literal` flags.
+
+*With AKS Workload Identity* (no secret to rotate):
+
+```bash
+RG=<aks-resource-group>; AKS=<aks-cluster>; SUB=<subscription-id>
+az aks update -g $RG -n $AKS --enable-oidc-issuer --enable-workload-identity
+az identity create -g $RG -n torqbit-auditor
+CLIENT_ID=$(az identity show -g $RG -n torqbit-auditor --query clientId -o tsv)
+az role assignment create --assignee "$CLIENT_ID" --role Reader --scope /subscriptions/$SUB
+az identity federated-credential create -g $RG --identity-name torqbit-auditor --name torqbit \
+  --issuer "$(az aks show -g $RG -n $AKS --query oidcIssuerProfile.issuerUrl -o tsv)" \
+  --subject system:serviceaccount:torqbit:torqbit --audience api://AzureADTokenExchange
+```
+
+```yaml
+# my-values.yaml
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: <CLIENT_ID>
+podLabels:
+  azure.workload.identity/use: "true"
+env:
+  - name: AZURE_SUBSCRIPTION_ID
+    value: <subscription-id>
+```
+
+The `--subject` must match the namespace and service account name. With release name `torqbit` in namespace `torqbit`, both are `torqbit`.
+
+**Notes:**
+- **Excluding resources:** tag a resource `torqbit-ignore=true` to skip it.
+- **AKS nodes:** they belong to scale sets, so the Kubernetes scanner covers them instead.
+- **Prices:** estimates are East US pay-as-you-go list prices.
+  - VM prices are Linux, so savings on Windows VMs are understated.
+  - Reservations, savings plans and Azure Hybrid Benefit are not detected.
+  - Database figures count compute only, not storage.
+- **Skipped SQL databases:** serverless databases (already pay-per-use), DTU tiers and elastic pool members.
+- **Read-only:** the scanner only sends GET requests. Every change comes as an `az` command in `remediation.sh`:
+  - `az vm resize`
+  - `az postgres|mysql flexible-server update/stop`
+  - `az sql db update`
+  - `az snapshot create` + `az disk delete`
+- **Stopped flexible servers restart automatically:** Azure restarts them after 7 days (PostgreSQL) or 30 days (MySQL). The finding says so, so delete the server instead if it's no longer needed.
+
+### Azure OpenAI (AI gateway)
+
+Torqbit forwards team requests to an Azure OpenAI resource using the resource's API key. Teams never see this key: they call Torqbit with their own Torqbit team keys. This key is for the gateway only. To audit Azure resources, set up [Azure (auditor)](#azure-auditor) credentials instead.
+
+**1. Collect the endpoint, key and deployment names.** In the Azure portal, open your Azure OpenAI resource and go to **Resource Management → Keys and Endpoint**. Copy the **Endpoint** and **KEY 1**. You can also use the Azure CLI:
+
+```bash
+az cognitiveservices account show -n <resource> -g <resource-group> --query properties.endpoint -o tsv
+az cognitiveservices account keys list -n <resource> -g <resource-group> --query key1 -o tsv
+az cognitiveservices account deployment list -n <resource> -g <resource-group> -o table
+```
+
+The deployment names (for example `prod-gpt4o`) are what clients send as the model. Torqbit enforces limits per deployment name.
+
+**2. Configure the upstream in `quotas.yaml`:**
+
+```yaml
+upstreams:
+  azure:
+    type: azure
+    base_url: https://<resource>.openai.azure.com   # the Endpoint value; a trailing slash is fine
+    api_key: ${AZURE_OPENAI_API_KEY}
+    api_version: "2024-10-21"                       # used when the client sends no ?api-version=
+
+teams:
+  - name: support-bot
+    keys: ["${TEAM_SUPPORT_KEY}"]       # the key you hand to the team
+    upstream: azure
+    models:
+      - model: prod-gpt4o               # Azure deployment name
+        pricing_model: gpt-4o           # underlying model, used for $ budgets
+        tpm: 150000
+        monthly_budget_usd: 4000
+        fallback_deployment: prod-gpt4o-mini
+      - model: prod-gpt4o-mini
+        pricing_model: gpt-4o-mini
+```
+
+- **`pricing_model`:** set it whenever the deployment name is not a model name. Otherwise the cost is unknown, monthly budgets treat the deployment as free, and Torqbit logs a warning.
+- **`base_url` is required** for `type: azure`. Torqbit refuses to start without it.
+
+**3. Set the key and start the gateway.**
+
+```bash
+export AZURE_OPENAI_API_KEY=<key1>
+export TEAM_SUPPORT_KEY=tb-support-456
+./bin/torqbit proxy --config quotas.yaml
+```
+
+**4. Call it.** Clients can use either Azure-style or OpenAI-style requests.
+
+```bash
+# Azure style: deployment in the path, Torqbit team key in the api-key header
+curl "http://localhost:8080/openai/deployments/prod-gpt4o/chat/completions?api-version=2024-10-21" \
+  -H "api-key: tb-support-456" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"hello"}]}'
+
+# OpenAI style: the deployment name goes in "model"
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer tb-support-456" -H "Content-Type: application/json" \
+  -d '{"model":"prod-gpt4o","messages":[{"role":"user","content":"hello"}]}'
+```
+
+With the `openai` Python SDK, point `AzureOpenAI(azure_endpoint="http://torqbit.torqbit.svc:8080", api_key="tb-support-456", api_version="2024-10-21")` at Torqbit instead of Azure.
+
+Torqbit replaces the team key with the Azure key, sent in the `api-key` header. It calls `{base_url}/openai/deployments/{deployment}/chat/completions?api-version=...`, using the client's `api-version` when given and `api_version` otherwise.
+
+**Troubleshooting:**
+
+| Response | Meaning |
+|---|---|
+| `401 invalid_api_key` from Torqbit | the team key is not in `teams[].keys`, or its environment variable is unset |
+| `401` from Azure | `AZURE_OPENAI_API_KEY` is wrong, or belongs to a different resource |
+| `404` from Azure | the deployment name or `base_url` is wrong |
+| `400` mentioning the API version | change `api_version` |
+
+**5. Run it in Kubernetes.** Store the Azure key and the team keys in the chart's Secret, and put the upstream and teams under `config:` in your Helm values.
+
+```bash
+kubectl -n torqbit create secret generic torqbit-secrets \
+  --from-literal=AZURE_OPENAI_API_KEY=<key1> \
+  --from-literal=TEAM_SUPPORT_KEY=tb-support-456 \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+```yaml
+# my-values.yaml
+config:
+  proxy:
+    default_upstream: azure
+  upstreams:
+    azure:
+      type: azure
+      base_url: https://<resource>.openai.azure.com
+      api_key: ${AZURE_OPENAI_API_KEY}
+      api_version: "2024-10-21"
+  teams:
+    - name: support-bot
+      keys: ["${TEAM_SUPPORT_KEY}"]
+      upstream: azure
+      models:
+        - {model: prod-gpt4o, pricing_model: gpt-4o, tpm: 150000}
+```
+
+```bash
+helm upgrade --install torqbit deploy/helm/torqbit -n torqbit -f my-values.yaml
+```
+
+Torqbit always has a built-in `openai` upstream. If you only use Azure, the startup warning `upstream has no api_key ... upstream=openai` is harmless: no team routes to it.
+
+**Key rotation:** Azure gives you two keys. Switch the Secret to KEY 2, restart the pod (`kubectl -n torqbit rollout restart deploy/torqbit`), then regenerate KEY 1 in Azure.
+
+**Not supported:** Torqbit authenticates to Azure only with the API key. Microsoft Entra ID (managed identity) tokens are not supported, so keep key-based authentication enabled on the resource.
+
+---
+
+## How the audit decides
+
+| Resource | Signal | Recommendation |
+|---|---|---|
+| Kubernetes containers | `resources.requests` vs peak usage from `metrics.k8s.io` across all replicas | requests = peak × (1 + 25% headroom), rounded up; never raised; floors of 10m / 32Mi. Workloads with an HPA get a warning, because HPA targets are relative to requests. |
+| Kubernetes nodes | requested and used < 30% of allocatable | drain and remove, only while the remaining nodes stay under 80% requested |
+| EC2 / Compute Engine / Azure VMs / Droplets | average CPU < 5% over 7 days (CloudWatch, Cloud Monitoring, Azure Monitor, DO Monitoring) | one size smaller if peak < 30%, two if peak < 15% and average < 2% |
+| RDS / Cloud SQL / Azure flexible servers and SQL Database / DO Managed DB | CPU < 10%, or zero connections | one tier smaller; zero connections → delete with final snapshot (RDS), stop (Cloud SQL, Azure flexible servers) or serverless with auto-pause (Azure SQL) |
+| EBS / Persistent Disk / Azure managed disks / DO Volumes | not attached | snapshot, then delete |
+| LLM usage (in `serve`) | premium model with ≥ 50 requests and ≤ 350 average completion tokens | switch to the cheaper sibling (e.g. `gpt-4o` → `gpt-4o-mini`), projected to a full month |
+
+Monthly cost uses 730 hours. Kubernetes uses configurable blended vCPU-hour and GiB-hour rates (`audit.pricing`); cloud VMs and databases use built-in on-demand list prices (us-east-1 / us-central1 / East US / DigitalOcean list). Set your effective rates for accurate numbers.
+
+Skip any cloud resource with the tag/label `torqbit.io/ignore=true` (AWS) or `torqbit-ignore=true` (GCP, Azure, DigitalOcean).
+
+**About Kubernetes usage data.** `metrics-server` reports usage at one moment. Set `audit.kubernetes.samples` and `sample_interval` to take several samples per audit; `torqbit serve` also keeps a rolling 24-hour peak across audits, so its recommendations improve over a day of running.
+
+### `torqbit audit` flags
+
+| Flag | Default | |
+|---|---|---|
+| `--demo` | false | Use the built-in multi-cloud dataset |
+| `--providers` | auto-detect | `k8s,aws,gcp,azure,do`. Explicit providers are scanned even when no credentials are detected (e.g. EC2 instance profiles, Azure managed identity) |
+| `--output` | `table` | `table`, `json` or `markdown` |
+| `--generate-patches` | false | Unified YAML diffs per workload and a `remediation.sh` with every CLI command |
+| `--patch-dir` | | Also write the patches to disk |
+| `--namespaces` | all | Limit Kubernetes namespaces |
+| `--kubeconfig` | in-cluster, then `$KUBECONFIG` | |
+| `--min-savings` | 1 | Hide findings below this USD/month |
+| `--fail-above` | 0 (off) | Exit with code 3 when total savings exceed this, for CI gates |
+| `--timeout` | 5m | Per-provider timeout |
+
+---
+
+## AI gateway
+
+| Client path | Upstream types |
+|---|---|
+| `POST /v1/chat/completions`, `POST /v1/embeddings` | OpenAI-style requests |
+| `POST /openai/deployments/{deployment}/chat/completions?api-version=…` (and `/embeddings`) | Azure OpenAI-style requests |
+| `POST /v1beta/openai/chat/completions` (and `/embeddings`) | Gemini OpenAI-compatible requests |
+| `GET /torqbit/v1/usage` | A team's own limits and month-to-date usage |
+| `GET /healthz`, `GET /readyz` | Probes |
+
+Any client style can be routed to any upstream type. A team or model's `upstream` decides where the request goes, so an OpenAI-SDK client can be served by Azure, and a fallback can cross providers.
+
+**Identification.** `X-Torqbit-Key: <key>`, `Authorization: Bearer <key>` or `api-key: <key>`. Keys are compared by SHA-256 and never logged. The client's credentials are stripped and replaced by the upstream key.
+
+**Limits.** Per `(team, model)`: sliding-window **TPM** (60 × 1s slots) and **TPH** (60 × 1min slots), plus a calendar-month **USD budget** (UTC). Each request reserves its estimated prompt tokens atomically before it is forwarded, then settles to the exact `usage` the provider returns. Failed upstream calls and cache hits are refunded.
+
+**When a limit is hit:**
+- if `fallback_deployment` is set, the model is rewritten transparently (chains up to 3 hops) and the response carries `X-Torqbit-Fallback: gpt-4o->gpt-4o-mini; reason=tpm`;
+- otherwise the response is `429` with `Retry-After` and an OpenAI-shaped error:
+
+```json
+{"error": {"type": "torqbit_quota_exceeded", "code": "tpm_exceeded", "limit": "tpm",
+  "message": "team \"search\" exceeded its tokens-per-minute limit for \"gpt-4o\": 199870 used + 412 requested > 200000",
+  "team": "search", "model": "gpt-4o", "limit_value": 200000, "used": 199870, "requested": 412,
+  "retry_after_seconds": 17, "tried_models": ["gpt-4o"]}}
+```
+
+**Streaming.** `stream: true` responses are relayed chunk by chunk and flushed immediately; nothing is buffered. Torqbit adds `stream_options.include_usage` so the final chunk carries exact token counts. If an upstream omits usage, completion tokens are estimated at ~4 characters per token and the request is logged as `estimated=true`.
+
+**Cache.** Exact-match, in-memory, TTL + LRU, keyed by SHA-256 of team + model + canonicalized request (key order and whitespace do not matter; `stream` and `user` are ignored). Non-streaming only. Teams never share entries unless `shared_across_teams: true`. Responses carry `X-Torqbit-Cache: HIT|MISS`.
+
+**Response headers.** `X-Torqbit-Team`, `X-Torqbit-Model` (model actually used), `X-Torqbit-Fallback`, `X-Torqbit-Cache`, `X-Torqbit-Tokens-Estimated`.
+
+**Scaling.** Limit windows live in memory, so limits apply per replica: run one replica or divide limits by the replica count. Set `proxy.state_file` (Helm: `persistence.enabled=true`) so month-to-date budgets survive restarts.
+
+See [`quotas.yaml`](quotas.yaml) for every option, documented.
+
+---
+
+## Metrics
+
+`GET :9090/metrics` (Prometheus) and `GET :9090/torqbit/v1/audit` (latest audit as JSON).
+
+| Metric | Labels |
+|---|---|
+| `torqbit_gateway_requests_total` | team, model, status |
+| `torqbit_gateway_tokens_total` | team, model, type=prompt\|completion |
+| `torqbit_gateway_cost_usd_total` | team, model |
+| `torqbit_gateway_throttled_requests_total` | team, model, limit |
+| `torqbit_gateway_fallbacks_total` | team, from_model, to_model, reason |
+| `torqbit_gateway_cache_lookups_total` | result |
+| `torqbit_gateway_request_duration_seconds` | upstream, stream |
+| `torqbit_gateway_month_spend_usd`, `_tokens_last_minute`, `_tokens_last_hour` | team, model |
+| `torqbit_audit_monthly_waste_usd` | provider, category |
+| `torqbit_audit_findings` | provider, category, severity |
+| `torqbit_audit_total_monthly_waste_usd`, `_last_run_timestamp_seconds`, `_provider_up` | |
+
+Model labels are capped at 200 distinct values (`other` beyond that), because callers choose the model string.
+
+---
+
+## Privacy and permissions
+
+- **Nothing leaves the cluster by default.** Torqbit Cloud shipping is off unless both `TORQBIT_CLOUD_URL` and `TORQBIT_CLOUD_TOKEN` are set.
+- **When shipping is on**, the payload contains only aggregated counters per window (requests, token totals, USD, throttles, fallbacks, cache hits per team and model) and audit **totals** by provider and category. Never prompts, completions, API keys, resource IDs, names or namespaces. Team names are HMAC-SHA256 hashed; set `TORQBIT_ANON_SALT` to a secret Torqbit Cloud never sees to make the hashes irreversible even for us. HTTPS is required.
+- **Logs** contain team, model, status, token counts, cost and latency. Never message content.
+- **Read-only credentials are enough:**
+  - Kubernetes: the chart's ClusterRole (no write verbs).
+  - AWS: `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeRegions`, `rds:DescribeDBInstances`, `cloudwatch:GetMetricData`, `sts:GetCallerIdentity` (or the managed `ReadOnlyAccess` policy). Use IRSA or EKS Pod Identity in-cluster.
+  - GCP: `roles/compute.viewer`, `roles/cloudsql.viewer`, `roles/monitoring.viewer`. Use Workload Identity on GKE.
+  - Azure: the built-in **Reader** role on each subscription (see [Azure (auditor)](#azure-auditor)). Use Workload Identity on AKS.
+  - DigitalOcean: a read-only API token in `DIGITALOCEAN_TOKEN`. Database utilization is read from each cluster's metrics endpoint, which must be reachable from Torqbit.
+
+---
+
+## Open source vs Torqbit Cloud
+
+| | Torqbit OSS (this repo) | Torqbit Cloud |
+|---|:---:|:---:|
+| K8s + AWS + GCP + Azure + DigitalOcean waste audit | ✅ | ✅ |
+| YAML patches and CLI remediation scripts | ✅ | ✅ |
+| AI gateway: TPM / TPH / monthly budgets, fallback, cache | ✅ | ✅ |
+| Prometheus metrics and Grafana dashboard | ✅ | ✅ |
+| Runs fully air-gapped | ✅ | agent ✅, dashboard needs outbound HTTPS |
+| Multi-cluster and multi-account rollup | — | ✅ |
+| Historical savings and spend trends beyond Prometheus retention | — | ✅ |
+| Budget alerts to Slack / email / PagerDuty | — | ✅ |
+| Shared limits across gateway replicas and clusters | — | ✅ |
+| Chargeback / showback reports per team | — | ✅ |
+| SSO, RBAC, audit log | — | ✅ |
+| Data sent off-cluster | none | anonymized aggregates only |
+
+---
+
+## Architecture
+
+```text
+cmd/torqbit/main.go          CLI: audit, proxy, serve, version
+internal/config              quotas.yaml loader: ${ENV} expansion, TORQBIT_* overrides, strict validation
+internal/audit               Scanner interface, concurrent runner, K8s/AWS/GCP/DO/AI scanners,
+                             demo dataset, table/markdown/JSON renderers, unified-diff patch generator
+internal/gateway             reverse proxy, SSE token counter, sliding-window limiter, SHA-256 cache
+internal/pricing             LLM price table with longest-prefix model matching
+internal/telemetry           Prometheus collectors, batched gzip uploader to Torqbit Cloud
+deploy/helm/torqbit          Helm chart
+deploy/grafana-dashboard.json
+```
+
+Every scanner implements:
+
+```go
+type Scanner interface {
+    Name() Provider
+    Detect() (ok bool, reason string)          // cheap credential check, no network
+    Scan(ctx context.Context) ([]WasteFinding, error)
+}
+```
+
+`audit.Run` runs scanners concurrently, isolates failures and panics, keeps partial results and reports a status per provider.
+
+## Development
+
+```bash
+make test         # go test -race ./...
+make lint         # golangci-lint if present, otherwise go vet + gofmt check
+make demo         # audit --demo --generate-patches
+make build        # static binary in ./bin (CGO_ENABLED=0)
+make docker-build # distroless/static image
+make helm-lint
+```
+
+Requires Go 1.27+ (the current Kubernetes client libraries require it).
+
+## Known limitations
+
+- Azure credential auto-detection does not probe managed identity; on Azure VMs pass `--providers azure`. Azure SQL Database is audited only for provisioned vCore databases.
+
+- Built-in cloud prices are on-demand list prices for one region per cloud; reserved, spot and negotiated discounts are not detected.
+- AWS credential auto-detection does not probe EC2 instance metadata (that would stall for seconds off-EC2). On nodes that rely only on an instance profile, pass `--providers aws`.
+- DigitalOcean Droplets can only be resized down in place if they were last resized as "CPU and RAM only". Otherwise Torqbit recommends snapshot-and-recreate instead of emitting a resize command.
+- DigitalOcean managed database usage is a point-in-time sample on each audit; `serve` accumulates the peak over the lookback window.
+
+## License
+
+Apache License 2.0.
