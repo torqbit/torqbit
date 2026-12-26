@@ -88,17 +88,17 @@ func demoAWS() []WasteFinding {
 	var out []WasteFinding
 	for _, vm := range []struct {
 		id, name, typ string
-		avg, max      float64
+		cpu           VMCPU
 	}{
-		{"i-0a7c3e5b9d1f24680", "reporting-batch", "m5.2xlarge", 2.4, 13.5},
-		{"i-0f1e2d3c4b5a69788", "legacy-jenkins", "c5.4xlarge", 1.3, 8.9},
-		{"i-02468ace13579bdf0", "bastion-old", "t3.xlarge", 0.6, 4.2},
+		{"i-0a7c3e5b9d1f24680", "reporting-batch", "m5.2xlarge", VMCPU{Avg: 2.4, P95Hourly: 9.8, MaxHourly: 13.5, Max1m: 88}},
+		{"i-0f1e2d3c4b5a69788", "legacy-jenkins", "c5.4xlarge", VMCPU{Avg: 1.3, P95Hourly: 4.6, MaxHourly: 8.9, Max1m: 97}},
+		{"i-02468ace13579bdf0", "bastion-old", "t3.xlarge", VMCPU{Avg: 0.6, P95Hourly: 1.1, MaxHourly: 4.2, Max1m: 61}},
 	} {
-		steps := recommendVMSteps(vm.avg, vm.max)
+		steps := vmSteps(vm.cpu)
 		rec, _ := DownsizeInstanceType(vm.typ, steps, "nano")
 		cur, _ := AWSHourlyPrice(vm.typ)
 		nxt, _ := AWSHourlyPrice(rec)
-		out = append(out, vmFinding(ProviderAWS, vm.id, vm.name, acct, region, vm.typ, rec, cur, nxt, vm.avg, vm.max, 7, awsResizeCmd(region, vm.id, rec)))
+		out = append(out, vmFinding(ProviderAWS, vm.id, vm.name, acct, region, vm.typ, rec, cur, nxt, vm.cpu, 7, awsResizeCmd(region, vm.id, rec)))
 	}
 	h, _ := AWSHourlyPrice("db.r5.2xlarge")
 	if f, ok := rdsFinding(acct, region, "orders-replica-analytics", "db.r5.2xlarge", "postgres", true, h*2, 4.1, 17.8, 34, 10, 7); ok {
@@ -123,7 +123,8 @@ func demoGCP() []WasteFinding {
 	rec, _ := DownsizeGCPMachineType(mt)
 	cur, _ := GCPHourlyPrice(mt)
 	nxt, _ := GCPHourlyPrice(rec)
-	out = append(out, vmFinding(ProviderGCP, "airflow-scheduler-1", "airflow-scheduler-1", project, "us-central1-a", mt, rec, cur, nxt, 3.1, 21.7, 7,
+	out = append(out, vmFinding(ProviderGCP, "airflow-scheduler-1", "airflow-scheduler-1", project, "us-central1-a", mt, rec, cur, nxt,
+		VMCPU{Avg: 3.1, P95Hourly: 14.2, MaxHourly: 21.7, Max1m: 93}, 7,
 		gcpResizeCmd(project, "us-central1-a", "airflow-scheduler-1", rec)))
 	h, _ := CloudSQLHourlyPrice("db-custom-8-30720", true)
 	if f, ok := cloudSQLFinding(project, "us-central1", "metrics-pg", "POSTGRES_15", "db-custom-8-30720", true, h, 5.2, 21.0, 12, true, 10, 7); ok {
@@ -146,7 +147,7 @@ func demoDO() []WasteFinding {
 	cur := sizes[2]
 	rec, inPlace, _ := downsizeDroplet(cur, 160, sizes) // droplet was resized CPU/RAM-only, disk still 160GB
 	f := vmFinding(ProviderDO, "381245097", "wp-marketing-01", acct, region, cur.Slug, rec.Slug,
-		cur.PriceMonthly/HoursPerMonth, rec.PriceMonthly/HoursPerMonth, 1.8, 12.4, 7, doResizeCmd(381245097, rec.Slug))
+		cur.PriceMonthly/HoursPerMonth, rec.PriceMonthly/HoursPerMonth, VMCPU{Avg: 1.8, P95Hourly: 6.3, MaxHourly: 12.4, Max1m: 84}, 7, doResizeCmd(381245097, rec.Slug))
 	if !inPlace {
 		f.Reason += " The disk cannot shrink in place: snapshot and recreate on the smaller plan."
 	}
@@ -191,12 +192,12 @@ func demoAzure() []WasteFinding {
 	var out []WasteFinding
 	for _, vm := range []struct {
 		rg, name, size string
-		avg, max       float64
+		cpu            VMCPU
 	}{
-		{"rg-analytics", "vm-powerbi-gateway", "Standard_D16s_v5", 2.2, 14.1},
-		{"rg-legacy", "vm-build-agent-03", "Standard_E8s_v5", 1.1, 9.6},
+		{"rg-analytics", "vm-powerbi-gateway", "Standard_D16s_v5", VMCPU{Avg: 2.2, P95Hourly: 8.4, MaxHourly: 14.1, Max1m: 71}},
+		{"rg-legacy", "vm-build-agent-03", "Standard_E8s_v5", VMCPU{Avg: 1.1, P95Hourly: 3.9, MaxHourly: 9.6, Max1m: 94}},
 	} {
-		if f, ok := azureVMFinding(sub, "eastus", vm.rg, vm.name, vm.size, vm.avg, vm.max, 7); ok {
+		if f, why := azureVMFinding(sub, "eastus", vm.rg, vm.name, vm.size, vm.cpu, 7); why == "" {
 			out = append(out, f)
 		}
 	}

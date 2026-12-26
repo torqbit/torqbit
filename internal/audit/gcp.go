@@ -161,11 +161,18 @@ func (s *GCPScanner) scanCompute(ctx context.Context, cs *compute.Service, ms *m
 	var out []WasteFinding
 	for _, v := range vms {
 		a, ok := avg[v.id]
-		if !ok {
+		if !ok || len(a.hourly) < s.lookback*24/2 {
+			s.log.Debug("gce instance skipped", "instance", v.name, "machine_type", v.mt, "reason", "not enough CPU history")
 			continue
 		}
-		avgPct, maxPct := a.avg*100, mx[v.id].max*100
-		if avgPct >= s.vmIdlePct || recommendVMSteps(avgPct, maxPct) == 0 {
+		cpu := a.percentCPU(mx[v.id].max)
+		if cpu.Avg >= s.vmIdlePct || vmSteps(cpu) == 0 {
+			reason := skipPeakCPU
+			if cpu.Avg >= s.vmIdlePct {
+				reason = "average CPU at or above vm_idle_cpu_percent"
+			}
+			s.log.Debug("gce instance skipped", "instance", v.name, "machine_type", v.mt, "reason", reason,
+				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
 			continue
 		}
 		rec, ok := DownsizeGCPMachineType(v.mt)
@@ -178,7 +185,7 @@ func (s *GCPScanner) scanCompute(ctx context.Context, cs *compute.Service, ms *m
 			continue
 		}
 		cmd := gcpResizeCmd(project, v.zone, v.name, rec)
-		out = append(out, vmFinding(ProviderGCP, v.name, v.name, project, v.zone, v.mt, rec, cur, nxt, avgPct, maxPct, s.lookback, cmd))
+		out = append(out, vmFinding(ProviderGCP, v.name, v.name, project, v.zone, v.mt, rec, cur, nxt, cpu, s.lookback, cmd))
 	}
 	return out, nil
 }
@@ -198,10 +205,6 @@ func (s *GCPScanner) scanCloudSQL(ctx context.Context, ss *sqladmin.Service, ms 
 	}
 	cpuF := `metric.type="cloudsql.googleapis.com/database/cpu/utilization" AND resource.type="cloudsql_database"`
 	cpuAvg, err := s.series(ctx, ms, project, cpuF, "ALIGN_MEAN", "database_id")
-	if err != nil {
-		return nil, err
-	}
-	cpuMax, err := s.series(ctx, ms, project, cpuF, "ALIGN_MAX", "database_id")
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +234,7 @@ func (s *GCPScanner) scanCloudSQL(ctx context.Context, ss *sqladmin.Service, ms 
 		}
 		c, haveConns := conns[key]
 		f, ok := cloudSQLFinding(project, d.Region, d.Name, d.DatabaseVersion, d.Settings.Tier, ha, hourly,
-			a.avg*100, cpuMax[key].max*100, c.max, haveConns, s.dbIdlePct, s.lookback)
+			a.avg*100, a.percentCPU(0).MaxHourly, c.max, haveConns, s.dbIdlePct, s.lookback)
 		if ok {
 			out = append(out, f)
 		}
@@ -337,7 +340,20 @@ func gcpDiskFinding(project, zone, name, typ string, sizeGB int64, lastDetach st
 	}
 }
 
-type seriesStat struct{ avg, max float64 }
+type seriesStat struct {
+	avg, max float64
+	hourly   []float64 // aligned hourly values
+}
+
+// percentCPU summarises a 0-1 utilization series as percentages.
+// maxSample is the ALIGN_MAX maximum (0-1), shown but not used for sizing.
+func (st seriesStat) percentCPU(maxSample float64) VMCPU {
+	pct := make([]float64, len(st.hourly))
+	for i, v := range st.hourly {
+		pct[i] = v * 100
+	}
+	return hourlyCPU(pct, maxSample*100)
+}
 
 // series lists hourly-aligned time series and reduces each to average and
 // maximum across points, keyed by a resource or metric label.
@@ -361,6 +377,7 @@ func (s *GCPScanner) series(ctx context.Context, ms *monitoring.Service, project
 					continue
 				}
 				var sum, mx float64
+				var vals []float64
 				n := 0
 				for _, p := range ts.Points {
 					if p.Value == nil {
@@ -377,13 +394,20 @@ func (s *GCPScanner) series(ctx context.Context, ms *monitoring.Service, project
 					}
 					sum += v
 					mx = math.Max(mx, v)
+					vals = append(vals, v)
 					n++
 				}
 				if n == 0 {
 					continue
 				}
-				prev := out[key]
-				out[key] = seriesStat{avg: math.Max(prev.avg, sum/float64(n)), max: math.Max(prev.max, mx)}
+				// Several series per key (rare): keep the busiest one's hourly values.
+				prev, seen := out[key]
+				cur := seriesStat{avg: sum / float64(n), max: mx, hourly: vals}
+				if seen && prev.avg >= cur.avg {
+					cur.avg, cur.hourly = prev.avg, prev.hourly
+				}
+				cur.max = math.Max(prev.max, mx)
+				out[key] = cur
 			}
 			return nil
 		})

@@ -1,9 +1,11 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,10 +35,10 @@ func TestParseAndDownsizeAzureSize(t *testing.T) {
 	}{
 		{"Standard_D16s_v5", 1, "Standard_D8s_v5", true},
 		{"Standard_E8s_v5", 2, "Standard_E2s_v5", true},
-		{"Standard_D2s_v5", 1, "", false}, // floor
-		{"Standard_B2ms", 1, "Standard_B1ms", true},
-		{"Standard_D48s_v5", 1, "", false},  // not a power of two
-		{"Standard_E8-4s_v5", 1, "", false}, // constrained vCPU
+		{"Standard_D2s_v5", 1, "", false},           // floor
+		{"Standard_B2ms", 1, "Standard_B1ms", true}, // original B-series has 1-vCPU sizes
+		{"Standard_D48s_v5", 1, "", false},          // not a power of two
+		{"Standard_E8-4s_v5", 1, "", false},         // constrained vCPU
 		{"Standard_D4ds_v4", 1, "Standard_D2ds_v4", true},
 	}
 	for _, c := range cases {
@@ -45,6 +47,115 @@ func TestParseAndDownsizeAzureSize(t *testing.T) {
 			t.Errorf("DownsizeAzureSize(%s, %d) = %q, %v", c.in, c.steps, got, ok)
 		}
 	}
+}
+
+// Sizes from a real subscription that were mis-handled before.
+func TestAzureDownsizeRealSizes(t *testing.T) {
+	cases := []struct {
+		in    string
+		steps int
+		want  string
+		why   string
+	}{
+		// B-series v2 starts at 2 vCPUs: B1als_v2, B1ts_v2 and B1as_v2 do not exist.
+		{"Standard_B2als_v2", 1, "", skipSmallest},
+		{"Standard_B2ts_v2", 2, "", skipSmallest},
+		{"Standard_B4as_v2", 2, "Standard_B2as_v2", ""},
+		{"Standard_B8as_v2", 1, "Standard_B4as_v2", ""},
+		{"Standard_B8s_v2", 2, "Standard_B2s_v2", ""},
+		{"Standard_B1ms", 1, "", skipSmallest},
+		// Dv2 / DSv2 names number the size, not the vCPUs.
+		{"Standard_DS12_v2", 1, "Standard_DS11_v2", ""},
+		{"Standard_DS12_v2", 2, "Standard_DS11_v2", ""}, // only one step left
+		{"Standard_DS14_v2", 2, "Standard_DS12_v2", ""},
+		{"Standard_DS11_v2", 1, "", skipSmallest},
+		{"Standard_D4_v2", 1, "Standard_D3_v2", ""}, // 8 -> 4 vCPUs, not "D2"
+		{"Standard_D15_v2", 1, "Standard_D14_v2", ""},
+		{"Standard_D2_v2", 1, "", skipSmallest},
+		// 2-vCPU sizes stay put.
+		{"Standard_D2s_v3", 1, "", skipSmallest},
+		{"Standard_E2as_v5", 2, "", skipSmallest},
+		{"Standard_D4s_v3", 1, "Standard_D2s_v3", ""},
+		{"Standard_D8ds_v4", 2, "Standard_D2ds_v4", ""},
+		{"Standard_D48s_v5", 1, "", skipNotHalvable},
+		{"Standard_A2_v2", 1, "", skipSmallest},
+		{"Standard_NC6s_v3", 1, "", skipNotHalvable},
+	}
+	for _, c := range cases {
+		got, why := azureDownsize(c.in, c.steps)
+		if got != c.want || why != c.why {
+			t.Errorf("azureDownsize(%s, %d) = %q, %q; want %q, %q", c.in, c.steps, got, why, c.want, c.why)
+		}
+	}
+	// Unpriced series are reported as unknown before any sizing is attempted.
+	for _, size := range []string{"Standard_A2_v2", "Standard_NC6s_v3", "Standard_E8-4s_v5"} {
+		if _, why := azureVMFinding("s", "eastus", "rg", "vm", size, VMCPU{Avg: 1, P95Hourly: 2, MaxHourly: 5, Max1m: 50}, 7); why != skipUnknownSize {
+			t.Errorf("%s: reason %q", size, why)
+		}
+	}
+	if _, why := azureVMFinding("s", "eastus", "rg", "vm", "Standard_D8s_v5", VMCPU{Avg: 3, P95Hourly: 35, MaxHourly: 45, Max1m: 99}, 7); why != skipPeakCPU {
+		t.Errorf("peak CPU reason %q", why)
+	}
+}
+
+// Hourly CPU from a real subscription (7 days, 168 hourly points). Before,
+// sizing used Azure's per-hour Maximum (busiest minute), which is 45-100% on
+// almost every VM, so none of these were flagged.
+func TestAzureVMStepsRealData(t *testing.T) {
+	cases := []struct {
+		vm, size string
+		cpu      VMCPU
+		want     string
+		why      string
+	}{
+		{"demo-machine", "Standard_D8s_v3", VMCPU{Avg: 1.4, P95Hourly: 1.3, MaxHourly: 40.3, Max1m: 99.6}, "Standard_D4s_v3", ""}, // one busy hour: halve only
+		{"development-databricks-machine", "Standard_D8as_v5", VMCPU{Avg: 1.9, P95Hourly: 13.2, MaxHourly: 26.3, Max1m: 44.8}, "Standard_D4as_v5", ""},
+		{"sandbox13-machine", "Standard_B4as_v2", VMCPU{Avg: 3.3, P95Hourly: 3.5, MaxHourly: 4.4, Max1m: 64.9}, "Standard_B2as_v2", ""},
+		{"sandbox14-machine", "Standard_B4as_v2", VMCPU{Avg: 0.6, P95Hourly: 0.7, MaxHourly: 2.9, Max1m: 79.2}, "Standard_B2as_v2", ""},
+		{"sandbox15-machine", "Standard_DS12_v2", VMCPU{Avg: 4.7, P95Hourly: 6.2, MaxHourly: 9.6, Max1m: 69.9}, "Standard_DS11_v2", ""},
+		{"sandbox2-machine", "Standard_D4s_v3", VMCPU{Avg: 1.2, P95Hourly: 1.4, MaxHourly: 4.4, Max1m: 69.4}, "Standard_D2s_v3", ""},
+		{"sandbox8-machine", "Standard_D4s_v5", VMCPU{Avg: 3.2, P95Hourly: 3.4, MaxHourly: 12.0, Max1m: 84.8}, "Standard_D2s_v5", ""},
+		{"sandbox6-machine", "Standard_D2s_v3", VMCPU{Avg: 1.8, P95Hourly: 3.9, MaxHourly: 9.2, Max1m: 99.3}, "", skipSmallest},
+		{"vm-netbird", "Standard_B2als_v2", VMCPU{Avg: 0.4, P95Hourly: 0.4, MaxHourly: 0.6, Max1m: 21.5}, "", skipSmallest},
+		{"vm-opsflow", "Standard_B1ms", VMCPU{Avg: 0.7, P95Hourly: 1.2, MaxHourly: 3.8, Max1m: 75.1}, "", skipSmallest},
+		{"busy-sustained", "Standard_D8s_v5", VMCPU{Avg: 4.5, P95Hourly: 31, MaxHourly: 40, Max1m: 99}, "", skipPeakCPU},
+		{"one-hot-hour", "Standard_D8s_v5", VMCPU{Avg: 1, P95Hourly: 2, MaxHourly: 55, Max1m: 99}, "", skipPeakCPU},
+	}
+	for _, c := range cases {
+		f, why := azureVMFinding("s", "eastus", "rg", c.vm, c.size, c.cpu, 7)
+		if f.Recommended != c.want || why != c.why {
+			t.Errorf("%s (%s): got %q %q; want %q %q", c.vm, c.size, f.Recommended, why, c.want, c.why)
+		}
+		if why == "" && !strings.Contains(f.Utilization, "p95 hour") {
+			t.Errorf("%s utilization %q", c.vm, f.Utilization)
+		}
+	}
+}
+
+func TestPercentile(t *testing.T) {
+	v := make([]float64, 168)
+	for i := range v {
+		v[i] = float64(i + 1)
+	}
+	if got := percentile(v, 0.95); got != 160 {
+		t.Fatalf("p95 of 1..168 = %v", got)
+	}
+	if percentile(nil, 0.95) != 0 || percentile([]float64{7}, 0.95) != 7 {
+		t.Fatal("edge cases")
+	}
+}
+
+func TestAzureLegacyPrices(t *testing.T) {
+	ds12, ok := AzureVMHourlyPrice("Standard_DS12_v2")
+	if !ok {
+		t.Fatal("DS12_v2 not priced")
+	}
+	approx(t, "DS12_v2 uses its own price, not 12 vCPUs", ds12, 0.296)
+	f, why := azureVMFinding("s", "eastus", "rg", "sandbox15-machine", "Standard_DS12_v2", VMCPU{Avg: 4.7, P95Hourly: 6.2, MaxHourly: 9.6, Max1m: 69.9}, 7)
+	if why != "" || f.Recommended != "Standard_DS11_v2" {
+		t.Fatalf("DS12_v2 finding: %q %+v", why, f)
+	}
+	approx(t, "DS12 -> DS11 saving", f.MonthlySavingsUSD, (0.296-0.148)*HoursPerMonth)
 }
 
 func TestAzurePrices(t *testing.T) {
@@ -171,13 +282,22 @@ func fakeARM(t *testing.T) *httptest.Server {
 	vmID := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-idle"
 	busyID := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-busy"
 	created := time.Now().AddDate(0, -3, 0).Format(time.RFC3339)
-	vm := func(id, name string) map[string]any {
+	vmBase := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/"
+	vm := func(id, name string, size ...string) map[string]any {
+		sz := "Standard_D8s_v5"
+		if len(size) > 0 {
+			sz = size[0]
+		}
 		return map[string]any{"id": id, "name": name, "location": "eastus", "properties": map[string]any{
-			"timeCreated": created, "hardwareProfile": map[string]any{"vmSize": "Standard_D8s_v5"}}}
+			"timeCreated": created, "hardwareProfile": map[string]any{"vmSize": sz}}}
 	}
-	status := func(id string) map[string]any {
+	status := func(id string, state ...string) map[string]any {
+		st := "running"
+		if len(state) > 0 {
+			st = state[0]
+		}
 		return map[string]any{"id": id, "properties": map[string]any{"instanceView": map[string]any{
-			"statuses": []any{map[string]any{"code": "ProvisioningState/succeeded"}, map[string]any{"code": "PowerState/running"}}}}}
+			"statuses": []any{map[string]any{"code": "ProvisioningState/succeeded"}, map[string]any{"code": "PowerState/" + st}}}}}
 	}
 	series := func(avg, mx float64) []any {
 		var data []any
@@ -198,15 +318,17 @@ func fakeARM(t *testing.T) *httptest.Server {
 		var body any
 		switch {
 		case strings.HasSuffix(p, "/providers/Microsoft.Insights/metrics"):
-			avg, mx := 2.0, 12.0
+			avg, mx := 2.0, 99.0 // idle, with the one-minute spikes every real VM has
 			if strings.Contains(p, "vm-busy") {
 				avg, mx = 45, 90
 			}
 			body = map[string]any{"value": []any{map[string]any{"name": map[string]any{"value": "Percentage CPU"}, "timeseries": series(avg, mx)}}}
 		case strings.HasSuffix(p, "/providers/Microsoft.Compute/virtualMachines") && r.URL.Query().Get("statusOnly") == "true":
-			body = map[string]any{"value": []any{status(vmID), status(busyID)}}
+			body = map[string]any{"value": []any{status(vmID), status(busyID), status(vmBase+"vm-stopped", "deallocated"),
+				status(vmBase + "vm-legacy"), status(vmBase + "vm-netbird")}}
 		case strings.HasSuffix(p, "/providers/Microsoft.Compute/virtualMachines"):
-			body = map[string]any{"value": []any{vm(vmID, "vm-idle"), vm(busyID, "vm-busy")}}
+			body = map[string]any{"value": []any{vm(vmID, "vm-idle"), vm(busyID, "vm-busy"), vm(vmBase+"vm-stopped", "vm-stopped", "Standard_D4s_v3"),
+				vm(vmBase+"vm-legacy", "vm-legacy", "Standard_DS12_v2"), vm(vmBase+"vm-netbird", "vm-netbird", "Standard_B2als_v2")}}
 		case strings.HasSuffix(p, "/providers/Microsoft.Compute/disks"):
 			body = map[string]any{"value": []any{
 				map[string]any{"id": "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/disks/orphan", "name": "orphan", "location": "eastus",
@@ -230,7 +352,8 @@ func TestAzureScanEndToEnd(t *testing.T) {
 	defer srv.Close()
 	a := config.Default().Audit
 	a.Azure.Subscriptions = []string{fakeSub}
-	s := NewAzureScanner(a, nil)
+	var logs bytes.Buffer
+	s := NewAzureScanner(a, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	s.cred = fakeCred{}
 	s.opts = &arm.ClientOptions{ClientOptions: policy.ClientOptions{
 		Transport: srv.Client(),
@@ -247,8 +370,24 @@ func TestAzureScanEndToEnd(t *testing.T) {
 	for _, f := range findings {
 		got[f.ID] = f
 	}
-	if len(got) != 2 {
-		t.Fatalf("want idle VM + orphaned disk, got %v", findings)
+	if len(got) != 3 {
+		t.Fatalf("want 2 idle VMs + orphaned disk, got %v", findings)
+	}
+	if f := got["azure/vm/rg-app/vm-legacy"]; f.Recommended != "Standard_DS11_v2" {
+		t.Fatalf("legacy DS12_v2 VM: %+v", f)
+	}
+	out := logs.String()
+	for vm, reason := range map[string]string{
+		"vm-stopped": "not running",
+		"vm-busy":    "average CPU at or above vm_idle_cpu_percent",
+		"vm-netbird": skipSmallest,
+	} {
+		if !strings.Contains(out, "vm="+vm) || !strings.Contains(out, reason) {
+			t.Errorf("no skip log for %s (%s) in:\n%s", vm, reason, out)
+		}
+	}
+	if !strings.Contains(out, "power_state=deallocated") || !strings.Contains(out, "vms=5 flagged=2") {
+		t.Errorf("missing power state or summary in:\n%s", out)
 	}
 	vm, ok := got["azure/vm/rg-app/vm-idle"]
 	if !ok || vm.Recommended != "Standard_D4s_v5" || vm.Account != fakeSub || !strings.Contains(vm.Actions[0].Command, "az vm resize --subscription "+fakeSub+" -g rg-app -n vm-idle --size Standard_D4s_v5") {

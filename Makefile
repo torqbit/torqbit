@@ -7,12 +7,34 @@ IMAGE    ?= ghcr.io/torqbit/torqbit
 PLATFORMS ?= linux/amd64,linux/arm64
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: all build test test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
+GET_DOMAIN ?= get.torqbit.com
+
+.PHONY: all build dist release site test test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
 
 all: lint test build ## Lint, test and build
 
-build: ## Build a static binary into ./bin
+build: ## Build a static binary for this machine into ./bin
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/torqbit
+
+dist: ## Cross-compile macOS, Linux and Windows archives + checksums into ./dist
+	VERSION=$(VERSION) COMMIT=$(COMMIT) DATE=$(DATE) scripts/build.sh
+
+release: ## Build and publish a GitHub release: make release VERSION=v1.2.0
+	@case "$(VERSION)" in v[0-9]*) ;; *) echo "usage: make release VERSION=v1.2.0"; exit 1 ;; esac
+	@test -z "$$(git status --porcelain)" || (echo "working tree is not clean; commit first"; exit 1)
+	@command -v gh >/dev/null || (echo "the GitHub CLI (gh) is required"; exit 1)
+	VERSION=$(VERSION) COMMIT=$(COMMIT) DATE=$(DATE) scripts/build.sh
+	gh release create $(VERSION) dist/* --title "torqbit $(VERSION)" --generate-notes --target "$$(git rev-parse HEAD)"
+
+site: ## Assemble the static site for https://$(GET_DOMAIN) into ./_site
+	rm -rf _site
+	mkdir -p _site
+	cp scripts/install.sh _site/install.sh
+	cp scripts/install.sh _site/index.html
+	cp scripts/install.ps1 _site/install.ps1
+	echo "$(GET_DOMAIN)" > _site/CNAME
+	touch _site/.nojekyll
+	@echo "Publish ./_site at https://$(GET_DOMAIN) (see README: Hosting the installer)"
 
 test: ## Run all tests with the race detector
 	go test -race -count=1 ./...
@@ -54,7 +76,7 @@ helm-lint: ## Lint the Helm chart
 	helm lint deploy/helm/torqbit
 
 clean: ## Remove build output
-	rm -rf bin coverage.out coverage.html
+	rm -rf bin dist _site coverage.out coverage.html
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'

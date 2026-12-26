@@ -13,6 +13,121 @@ torqbit serve   →  both of the above, plus Prometheus /metrics and periodic au
 
 ---
 
+## Install
+
+Torqbit is a single binary with no dependencies. Pick your operating system:
+
+| OS | Command |
+|---|---|
+| macOS (Intel and Apple Silicon) | `curl -fsSL https://get.torqbit.com \| sh` |
+| Linux: Ubuntu, Debian, Fedora, any distro (x86-64 and ARM64) | `curl -fsSL https://get.torqbit.com \| sh` |
+| Windows 10/11 (PowerShell) | `irm https://get.torqbit.com/install.ps1 \| iex` |
+
+Then check it works:
+
+```bash
+torqbit version
+torqbit audit --demo
+```
+
+### macOS and Linux
+
+```bash
+curl -fsSL https://get.torqbit.com | sh
+```
+
+The script:
+1. Detects your OS and CPU (`darwin`/`linux`, `amd64`/`arm64`; on Apple Silicon it picks the native build even from a Rosetta terminal).
+2. Downloads the latest release from [GitHub](https://github.com/torqbit/torqbit/releases) and verifies its SHA-256 checksum. It stops if the checksum doesn't match.
+3. Installs `torqbit` into `/usr/local/bin`. If that folder isn't writable, it asks for your password once (sudo). Without sudo it installs into `~/.local/bin` instead and tells you how to add that to your `PATH`.
+
+No `curl`? Use `wget -qO- https://get.torqbit.com | sh` (on Ubuntu, `curl` is `sudo apt install curl`).
+
+Options go after `sh -s --`:
+
+```bash
+# A specific version
+curl -fsSL https://get.torqbit.com | sh -s -- --version v1.2.0
+
+# Your own folder, no sudo
+curl -fsSL https://get.torqbit.com | sh -s -- --dir "$HOME/bin"
+curl -fsSL https://get.torqbit.com | sh -s -- --no-sudo
+```
+
+To read the script before running it:
+
+```bash
+curl -fsSL https://get.torqbit.com -o install-torqbit.sh
+less install-torqbit.sh
+sh install-torqbit.sh
+```
+
+### Windows
+
+In **PowerShell** (no administrator rights needed):
+
+```powershell
+irm https://get.torqbit.com/install.ps1 | iex
+```
+
+This installs `torqbit.exe` into `%LOCALAPPDATA%\Programs\torqbit`, verifies the checksum and adds that folder to your user `PATH`. Open a new terminal afterwards so every window sees the new `PATH`.
+
+For a specific version or folder, set these first:
+
+```powershell
+$env:TORQBIT_VERSION = "v1.2.0"
+$env:TORQBIT_INSTALL_DIR = "C:\tools\torqbit"
+irm https://get.torqbit.com/install.ps1 | iex
+```
+
+If PowerShell blocks scripts, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. With **WSL**, use the Linux command inside your Linux shell. In **Git Bash**, `curl -fsSL https://get.torqbit.com | sh` also works if `unzip` is installed.
+
+### Manual download
+
+Each [release](https://github.com/torqbit/torqbit/releases) has these files (`1.2.0` stands for the version):
+
+| OS | CPU | File |
+|---|---|---|
+| macOS | Apple Silicon | `torqbit_1.2.0_darwin_arm64.tar.gz` |
+| macOS | Intel | `torqbit_1.2.0_darwin_amd64.tar.gz` |
+| Linux | x86-64 | `torqbit_1.2.0_linux_amd64.tar.gz` |
+| Linux | ARM64 (Graviton, Raspberry Pi 4/5 64-bit) | `torqbit_1.2.0_linux_arm64.tar.gz` |
+| Windows | x86-64 | `torqbit_1.2.0_windows_amd64.zip` |
+| Windows | ARM64 | `torqbit_1.2.0_windows_arm64.zip` |
+| all | | `torqbit_1.2.0_checksums.txt` (SHA-256) |
+
+```bash
+# Linux / macOS example
+curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v1.2.0/torqbit_1.2.0_linux_amd64.tar.gz
+curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v1.2.0/torqbit_1.2.0_checksums.txt
+sha256sum --ignore-missing -c torqbit_1.2.0_checksums.txt   # macOS: shasum -a 256 --ignore-missing -c ...
+tar -xzf torqbit_1.2.0_linux_amd64.tar.gz
+sudo install -m 755 torqbit_1.2.0_linux_amd64/torqbit /usr/local/bin/torqbit
+```
+
+On macOS, if you downloaded the archive with a browser, Gatekeeper may block the unsigned binary. Allow it with `xattr -d com.apple.quarantine /usr/local/bin/torqbit`. Installs through `curl` aren't affected.
+
+### With Go, or from source
+
+```bash
+go install github.com/torqbit/torqbit/cmd/torqbit@latest   # needs Go 1.27+
+```
+
+```bash
+git clone git@github.com:torqbit/torqbit.git && cd torqbit && make build   # binary in torqbit
+```
+
+### Update and uninstall
+
+To update, run the same install command again. It replaces the binary in place.
+
+| OS | Uninstall |
+|---|---|
+| macOS / Linux | `sudo rm "$(command -v torqbit)"` (no `sudo` if it's in `~/.local/bin`) |
+| Windows | `Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\torqbit"`, then remove that folder from your user `PATH` (Settings → System → About → Advanced system settings → Environment Variables) |
+
+---
+
 ## Quickstart
 
 ### 1. See it work in 10 seconds (no credentials)
@@ -49,12 +164,13 @@ The demo data is produced by the same rules as live scans, so the math is real.
 
 ### 2. Audit your own infrastructure
 
+With torqbit [installed](#install):
+
 ```bash
-make build
-./bin/torqbit audit                       # auto-detects kubeconfig, AWS, GCP, Azure and DigitalOcean credentials
-./bin/torqbit audit --providers k8s,aws --output markdown --generate-patches > cost-report.md
-./bin/torqbit audit --output json | jq '.findings[] | select(.severity=="high")'
-./bin/torqbit audit --patch-dir ./patches  # writes one .diff per workload + remediation.sh
+torqbit audit                       # auto-detects kubeconfig, AWS, GCP, Azure and DigitalOcean credentials
+torqbit audit --providers k8s,aws --output markdown --generate-patches > cost-report.md
+torqbit audit --output json | jq '.findings[] | select(.severity=="high")'
+torqbit audit --patch-dir ./patches  # writes one .diff per workload + remediation.sh
 ```
 
 Providers without credentials are skipped, never fatal. Torqbit only reads; you review and apply the patches yourself (or commit them via GitOps).
@@ -64,7 +180,7 @@ Providers without credentials are skipped, never fatal. Torqbit only reads; you 
 ```bash
 export OPENAI_API_KEY=sk-...          # the real provider key, only Torqbit knows it
 export TEAM_SEARCH_KEY=tb-search-123  # the key you hand to the search team
-./bin/torqbit proxy --config quotas.yaml
+torqbit proxy --config quotas.yaml
 ```
 
 Teams change only the base URL and the key:
@@ -119,7 +235,7 @@ Keep the token in the environment or a Kubernetes Secret, not as plain text in `
 
 ```bash
 export DIGITALOCEAN_TOKEN=dop_v1_...
-./bin/torqbit audit --providers do
+torqbit audit --providers do
 ```
 
 The provider table should show `do  ok`. If it shows `skipped`, the note says why:
@@ -183,7 +299,7 @@ Auto-detection covers every method except managed identity. Probing for a manage
 
 ```bash
 az login
-./bin/torqbit audit --providers azure
+torqbit audit --providers azure
 ```
 
 The provider table should show `azure  ok`. If it shows something else:
@@ -194,6 +310,23 @@ The provider table should show `azure  ok`. If it shows something else:
 | `skipped` with `provider credentials not configured: ...` | the credential could not get a token; check tenant, client ID and secret |
 | `error` with `AuthorizationFailed` | the identity lacks Reader on that subscription |
 | `error` with `no enabled subscriptions` | assign Reader, or set `audit.azure.subscriptions` |
+
+**Why wasn't a VM flagged?** Every audit logs a one-line summary per subscription, with how many VMs were flagged and how many were skipped for each reason. To see the reason for each VM, add `--log-level debug`:
+
+```bash
+torqbit audit --providers azure --log-level debug 2>&1 | grep "azure vm"
+```
+
+| Reason in the log | Meaning |
+|---|---|
+| `not running: compute is not billed` | the VM is stopped or deallocated (`power_state` says which) |
+| `average CPU at or above vm_idle_cpu_percent` | the 7-day average is 5% or more; raise `audit.vm_idle_cpu_percent` to flag busier VMs |
+| `busy hours: 95th-percentile hour is 30% CPU or more, or the busiest hour is 50% or more` | the average is low, but the VM has sustained busy hours that a smaller size could not absorb |
+| `already the smallest size Torqbit recommends in its series` | 2 vCPUs, or 1 vCPU for original B-series sizes such as `B1ms` |
+| `vCPU count is not a power of two, so there is no size with half the vCPUs` | sizes such as `D48s_v5` or `E20s_v5` |
+| `size name not recognised or not priced` | GPU, HPC, A-series and constrained-vCPU sizes |
+| `not enough CPU history` or `created less than 7 days ago` | Azure Monitor has under half the hourly data points for the window |
+| `scale set member`, `AKS node`, `tagged torqbit-ignore=true` | excluded on purpose |
 
 **5. Run it in Kubernetes.** You can use a service principal secret or AKS Workload Identity.
 
@@ -241,6 +374,8 @@ The `--subject` must match the namespace and service account name. With release 
 **Notes:**
 - **Excluding resources:** tag a resource `torqbit-ignore=true` to skip it.
 - **AKS nodes:** they belong to scale sets, so the Kubernetes scanner covers them instead.
+- **Peaks:** VMs are sized from hourly CPU averages, not Azure's per-hour "Maximum" (the busiest minute); see [How the audit decides](#how-the-audit-decides). The busiest minute still appears as `cpu_busiest_minute_pct` in debug logs.
+- **VM sizes:** current sizes step down within their series by halving the vCPUs (`D8s_v5` → `D4s_v5`). Older Dv2/DSv2 sizes, whose numbers aren't vCPU counts, follow their own chains (`DS12_v2` → `DS11_v2`, `D4_v2` → `D3_v2`). B-series v2 sizes (`B2als_v2`, `B4as_v2` ...) stop at 2 vCPUs, because only the original B-series has 1-vCPU sizes. Moves to a different series are not suggested, because Torqbit does not check memory use.
 - **Prices:** estimates are East US pay-as-you-go list prices.
   - VM prices are Linux, so savings on Windows VMs are understated.
   - Reservations, savings plans and Azure Hybrid Benefit are not detected.
@@ -299,7 +434,7 @@ teams:
 ```bash
 export AZURE_OPENAI_API_KEY=<key1>
 export TEAM_SUPPORT_KEY=tb-support-456
-./bin/torqbit proxy --config quotas.yaml
+torqbit proxy --config quotas.yaml
 ```
 
 **4. Call it.** Clients can use either Azure-style or OpenAI-style requests.
@@ -375,10 +510,12 @@ Torqbit always has a built-in `openai` upstream. If you only use Azure, the star
 |---|---|---|
 | Kubernetes containers | `resources.requests` vs peak usage from `metrics.k8s.io` across all replicas | requests = peak × (1 + 25% headroom), rounded up; never raised; floors of 10m / 32Mi. Workloads with an HPA get a warning, because HPA targets are relative to requests. |
 | Kubernetes nodes | requested and used < 30% of allocatable | drain and remove, only while the remaining nodes stay under 80% requested |
-| EC2 / Compute Engine / Azure VMs / Droplets | average CPU < 5% over 7 days (CloudWatch, Cloud Monitoring, Azure Monitor, DO Monitoring) | one size smaller if peak < 30%, two if peak < 15% and average < 2% |
-| RDS / Cloud SQL / Azure flexible servers and SQL Database / DO Managed DB | CPU < 10%, or zero connections | one tier smaller; zero connections → delete with final snapshot (RDS), stop (Cloud SQL, Azure flexible servers) or serverless with auto-pause (Azure SQL) |
+| EC2 / Compute Engine / Azure VMs / Droplets | average CPU < 5% over 7 days (CloudWatch, Cloud Monitoring, Azure Monitor, DO Monitoring) | one size smaller if the 95th-percentile hour is under 30% CPU and the busiest hour under 50%; two sizes if the average is also under 2%, the 95th-percentile hour under 15% and the busiest hour under 25% |
+| RDS / Cloud SQL / Azure flexible servers and SQL Database / DO Managed DB | average CPU < 10% and busiest hour < 40%, or zero connections | one tier smaller; zero connections → delete with final snapshot (RDS), stop (Cloud SQL, Azure flexible servers) or serverless with auto-pause (Azure SQL) |
 | EBS / Persistent Disk / Azure managed disks / DO Volumes | not attached | snapshot, then delete |
 | LLM usage (in `serve`) | premium model with ≥ 50 requests and ≤ 350 average completion tokens | switch to the cheaper sibling (e.g. `gpt-4o` → `gpt-4o-mini`), projected to a full month |
+
+**Peaks come from hourly averages.** The per-hour "Maximum" that every cloud reports is the busiest single minute (or 5 minutes), and almost every VM briefly reaches 90–100% during boots, patching or cron jobs. Sizing on it would rule out nearly every VM, so it appears in findings and debug logs as the busiest sample but never blocks a recommendation. A VM needs at least half the lookback window (84 hourly points over 7 days) to be judged. `--log-level debug` logs the reason for each VM that was not flagged, on every cloud.
 
 Monthly cost uses 730 hours. Kubernetes uses configurable blended vCPU-hour and GiB-hour rates (`audit.pricing`); cloud VMs and databases use built-in on-demand list prices (us-east-1 / us-central1 / East US / DigitalOcean list). Set your effective rates for accurate numbers.
 
@@ -529,12 +666,80 @@ type Scanner interface {
 make test         # go test -race ./...
 make lint         # golangci-lint if present, otherwise go vet + gofmt check
 make demo         # audit --demo --generate-patches
-make build        # static binary in ./bin (CGO_ENABLED=0)
+make build        # static binary for this machine in ./bin (CGO_ENABLED=0)
+make dist         # macOS, Linux and Windows archives + checksums in ./dist
+make site         # the get.torqbit.com files in ./_site
 make docker-build # distroless/static image
 make helm-lint
 ```
 
 Requires Go 1.27+ (the current Kubernetes client libraries require it).
+
+### Publishing a release
+
+The installers always fetch the newest [GitHub release](https://github.com/torqbit/torqbit/releases). Until one is published, they stop with "could not find a release of torqbit/torqbit". Anonymous downloads also need the repository to be **public**, because GitHub doesn't serve a private repository's release files without a token.
+
+Releases are built and published by the [Release workflow](.github/workflows/release.yml). Start it in either of two ways:
+
+```bash
+# 1. Push a version tag
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+2. Or, on GitHub, open **Actions → Release → Run workflow**. Pick the branch, enter the version (`v1.2.0`), and optionally a commit and the pre-release box. The workflow creates the tag for you.
+
+The workflow runs four jobs, and nothing is published unless the first three pass:
+
+| Job | What it does |
+|---|---|
+| Test | checks the version format (`v1.2.0`, or `v1.2.0-rc.1` for a pre-release), then runs `go vet`, the gofmt check and `go test -race` |
+| Build | runs `scripts/build.sh` to cross-compile six static binaries (macOS, Linux and Windows, each amd64 and arm64), archive them with `README.md` and `quotas.yaml`, and write `torqbit_<version>_checksums.txt` |
+| Smoke test | on real Linux, macOS (Apple Silicon) and Windows runners, installs its own build through `install.sh` (piped into `sh`) or `install.ps1` (Windows PowerShell 5.1), then runs `torqbit version` and the demo audit. The Linux ARM64 runner is used only when the repository is public, because GitHub provides it free only for public repositories. |
+| Publish | creates the GitHub release with all seven files, install instructions and auto-generated release notes. Versions containing `-` (such as `v1.2.0-rc.1`) are marked as pre-releases. |
+
+Re-running a version that is already released fails on purpose. Delete the release first (`gh release delete v1.2.0 --cleanup-tag`), or use a new version.
+
+The workflow checks out code with `git clone` instead of `actions/checkout`, because `actions/checkout` can't handle repositories that use SHA-256 commit hashes, as this one does.
+
+To build or release from your own machine instead:
+
+```bash
+make dist                       # build the archives into ./dist only
+make release VERSION=v1.2.0     # build and publish with the GitHub CLI (gh auth login first); needs a clean working tree
+```
+
+`TARGETS="linux/amd64 darwin/arm64" scripts/build.sh v1.2.0` limits the platforms.
+
+### Hosting the installer on get.torqbit.com
+
+`curl -fsSL https://get.torqbit.com | sh` downloads whatever is served at the root of the domain, so the root must serve `scripts/install.sh`. `make site` builds the whole site in `./_site`:
+
+| File | Serves |
+|---|---|
+| `index.html` | a copy of `install.sh`, so hosts that serve `index.html` at `/` hand out the script |
+| `install.sh` | the macOS / Linux installer |
+| `install.ps1` | the Windows installer |
+| `CNAME`, `.nojekyll` | GitHub Pages settings |
+
+The site only holds the scripts. They always download binaries from GitHub releases, so you don't need to redeploy the site for a new release, only when the scripts change.
+
+**With GitHub Pages:**
+1. Create a repository such as `torqbit/get` and push the contents of `_site` to it.
+2. Turn on Pages for it (Settings → Pages → deploy from branch `main`, folder `/`).
+3. In DNS, add a `CNAME` record: `get` → `torqbit.github.io`.
+4. In Settings → Pages, set the custom domain to `get.torqbit.com` and tick **Enforce HTTPS**.
+
+**Any other static host** (Cloudflare Pages, Netlify, S3 + CloudFront, nginx) works too. Upload `_site` and make sure `/` returns the script. The `Content-Type` doesn't matter to `curl | sh`, but HTTPS is required.
+
+To serve the installer from a different domain, build the site with `make site GET_DOMAIN=get.example.com`. Then replace `get.torqbit.com` in the `scripts/install.*` comments and in this README.
+
+Check the hosted copy:
+
+```bash
+curl -fsSL https://get.torqbit.com | head -3          # should print "#!/bin/sh"
+curl -fsSL https://get.torqbit.com | sh -s -- --help
+```
 
 ## Known limitations
 

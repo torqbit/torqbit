@@ -1,0 +1,252 @@
+# Builds torqbit for macOS, Linux and Windows and publishes a GitHub release.
+#
+# Start a release either way:
+#   - push a tag:         git tag v1.2.0 && git push origin v1.2.0
+#   - or run it by hand:  Actions → Release → Run workflow, enter v1.2.0
+#                         (the tag is created on the selected branch's latest commit)
+#
+# Jobs: test → build (all six platforms, cross-compiled on Linux) → smoke
+# (each OS installs its binary with the real installer and runs it) → publish.
+# Nothing is published unless every earlier job passes.
+#
+# Checkout: this repository uses SHA-256 object names, which actions/checkout
+# does not handle (it creates a SHA-1 repository, then fetches). The steps
+# below use `git clone`, which picks up the remote's hash format. The token
+# goes in a per-command HTTP header and is never written to .git/config.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. v1.2.0"
+        required: true
+      ref:
+        description: "Branch, tag or commit to release (default: the branch selected above)"
+        required: false
+      prerelease:
+        description: "Mark as a pre-release (versions like v1.2.0-rc.1 always are)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+  # Tag pushes build the tag; manual runs build the given ref or the selected branch.
+  SOURCE_REF: ${{ github.event.inputs.ref || github.ref_name }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check version
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::version must look like v1.2.0 or v1.2.0-rc.1, got '$VERSION'"
+            exit 1
+          fi
+
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          if git rev-parse --verify --quiet "refs/remotes/origin/$SOURCE_REF" > /dev/null; then
+            git checkout --quiet "origin/$SOURCE_REF"
+          else
+            git checkout --quiet "$SOURCE_REF" # a tag or commit
+          fi
+          echo "Testing $(git rev-parse HEAD) ($(git rev-parse --show-object-format) repository)"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and check formatting
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::files need gofmt"; exit 1; }
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+  build:
+    name: Build
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      smoke: ${{ steps.meta.outputs.smoke }}
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          if git rev-parse --verify --quiet "refs/remotes/origin/$SOURCE_REF" > /dev/null; then
+            git checkout --quiet "origin/$SOURCE_REF"
+          else
+            git checkout --quiet "$SOURCE_REF"
+          fi
+
+      - name: Release metadata
+        id: meta
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # Smoke-test platforms. Linux ARM runners are free only for public repositories.
+          smoke='[{"os":"ubuntu-latest","target":"linux/amd64"},{"os":"macos-latest","target":"darwin/arm64"},{"os":"windows-latest","target":"windows/amd64"}'
+          if [ "$PRIVATE" != true ]; then smoke+=',{"os":"ubuntu-24.04-arm","target":"linux/arm64"}'; fi
+          echo "smoke=${smoke}]" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build all platforms
+        run: |
+          command -v zip > /dev/null || sudo apt-get install -y -qq zip
+          COMMIT=$(git rev-parse --short HEAD) DATE=$(git log -1 --format=%cI) scripts/build.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          # Keeps the dist/ and scripts/ folders, for the smoke tests.
+          path: |
+            dist/
+            scripts/install.sh
+            scripts/install.ps1
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Smoke test ${{ matrix.target }}
+    needs: build
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.smoke) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      # Each install step serves dist/ like a GitHub release on localhost and
+      # installs through the real installer, exactly as a user would.
+      - name: Install with install.sh, piped into sh
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p mirror/releases/download
+          cp -r dist "mirror/releases/download/$VERSION"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory mirror > /dev/null 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fs -o /dev/null "http://127.0.0.1:8765/releases/download/$VERSION/" && break
+            sleep 1
+          done
+          cat scripts/install.sh | TORQBIT_DOWNLOAD_URL=http://127.0.0.1:8765/releases \
+            sh -s -- --version "$VERSION" --dir "$RUNNER_TEMP/bin"
+
+      - name: Install with install.ps1, as irm | iex (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $mirror = Join-Path $PWD "mirror\releases\download\$env:VERSION"
+          New-Item -ItemType Directory -Force -Path $mirror | Out-Null
+          Copy-Item dist\* $mirror
+          Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'mirror' -WindowStyle Hidden
+          foreach ($i in 1..30) {
+            try { Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:8765/releases/download/$env:VERSION/" | Out-Null; break } catch { Start-Sleep 1 }
+          }
+          $env:TORQBIT_DOWNLOAD_URL = 'http://127.0.0.1:8765/releases'
+          $env:TORQBIT_VERSION = $env:VERSION
+          $env:TORQBIT_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'bin'
+          Get-Content -Raw scripts\install.ps1 | Invoke-Expression
+
+      - name: Run the installed binary
+        shell: bash
+        run: |
+          bin="$RUNNER_TEMP/bin/torqbit"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -u "$RUNNER_TEMP")/bin/torqbit.exe"; fi
+          out=$("$bin" version)
+          echo "$out"
+          case $out in *"torqbit $VERSION "*) ;; *) echo "::error::expected torqbit $VERSION"; exit 1 ;; esac
+          "$bin" audit --demo --output json > demo.json
+          py=$(command -v python3 || command -v python)
+          "$py" -c "import json; d = json.load(open('demo.json')); assert d['findings'], 'no findings'; print(len(d['findings']), 'demo findings')"
+
+  publish:
+    name: Publish release
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Write release notes
+        run: |
+          num=${VERSION#v}
+          cat > notes.md <<EOF
+          ## Install
+
+          | OS | Command |
+          |---|---|
+          | macOS / Linux | \`curl -fsSL https://get.torqbit.com \| sh -s -- --version $VERSION\` |
+          | Windows (PowerShell) | \`\$env:TORQBIT_VERSION="$VERSION"; irm https://get.torqbit.com/install.ps1 \| iex\` |
+
+          Or download an archive below and check it against \`torqbit_${num}_checksums.txt\`:
+
+          | OS | CPU | File |
+          |---|---|---|
+          | macOS | Apple Silicon | \`torqbit_${num}_darwin_arm64.tar.gz\` |
+          | macOS | Intel | \`torqbit_${num}_darwin_amd64.tar.gz\` |
+          | Linux | x86-64 | \`torqbit_${num}_linux_amd64.tar.gz\` |
+          | Linux | ARM64 | \`torqbit_${num}_linux_arm64.tar.gz\` |
+          | Windows | x86-64 | \`torqbit_${num}_windows_amd64.zip\` |
+          | Windows | ARM64 | \`torqbit_${num}_windows_arm64.zip\` |
+
+          EOF
+          cat notes.md
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::release $VERSION already exists; delete it or choose a new version"
+            exit 1
+          fi
+          flags=()
+          if [ "$PRERELEASE" = true ] || [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
+          # The notes file goes above GitHub's generated changelog.
+          gh release create "$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" \
+            --title "torqbit $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            "${flags[@]}"
+          echo "### Released [torqbit $VERSION](https://github.com/${GITHUB_REPOSITORY}/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"

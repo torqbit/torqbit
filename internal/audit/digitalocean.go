@@ -160,8 +160,18 @@ func (s *DOScanner) scanDroplets(ctx context.Context, c *godo.Client, account st
 			s.log.Debug("droplet cpu metrics unavailable (is the metrics agent installed?)", "droplet", d.Name, "err", err)
 			continue
 		}
-		avg, mx, ok := dropletCPU(m)
-		if !ok || avg >= s.vmIdlePct || recommendVMSteps(avg, mx) == 0 {
+		cpu, ok := dropletCPU(m)
+		switch {
+		case !ok || cpu.Hours < s.lookback*24/2:
+			s.log.Debug("droplet skipped", "droplet", d.Name, "size", d.Size.Slug, "reason", "not enough CPU history", "hourly_points", cpu.Hours)
+			continue
+		case cpu.Avg >= s.vmIdlePct || vmSteps(cpu) == 0:
+			reason := skipPeakCPU
+			if cpu.Avg >= s.vmIdlePct {
+				reason = "average CPU at or above vm_idle_cpu_percent"
+			}
+			s.log.Debug("droplet skipped", "droplet", d.Name, "size", d.Size.Slug, "reason", reason,
+				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
 			continue
 		}
 		rec, inPlace, ok := downsizeDroplet(*d.Size, d.Disk, sizes)
@@ -170,7 +180,7 @@ func (s *DOScanner) scanDroplets(ctx context.Context, c *godo.Client, account st
 		}
 		cmd := doResizeCmd(d.ID, rec.Slug)
 		f := vmFinding(ProviderDO, strconv.Itoa(d.ID), d.Name, account, d.Region.Slug, d.Size.Slug, rec.Slug,
-			d.Size.PriceMonthly/HoursPerMonth, rec.PriceMonthly/HoursPerMonth, avg, mx, s.lookback, cmd)
+			d.Size.PriceMonthly/HoursPerMonth, rec.PriceMonthly/HoursPerMonth, cpu, s.lookback, cmd)
 		if !inPlace {
 			f.Reason += " The disk cannot shrink in place: snapshot and recreate on the smaller plan."
 			f.Actions = []DownsizeAction{{Kind: ActionConfig, Description: fmt.Sprintf("Snapshot droplet %d and create a new %s droplet from the snapshot", d.ID, rec.Slug)}}
@@ -236,11 +246,15 @@ func downsizeDroplet(cur godo.Size, diskGB int, sizes []godo.Size) (rec godo.Siz
 	return cands[0], false, true
 }
 
-// dropletCPU converts cumulative per-mode CPU seconds into average and
-// maximum utilization percentages.
-func dropletCPU(m *godo.MetricsResponse) (avg, maxPct float64, ok bool) {
+const hourMS = int64(time.Hour / time.Millisecond)
+
+// dropletCPU converts cumulative per-mode CPU seconds into hourly average
+// utilization, weighting each interval between samples by how much of it
+// falls in each hour. The busiest single interval is kept for display.
+// Counter resets (reboots) are skipped.
+func dropletCPU(m *godo.MetricsResponse) (VMCPU, bool) {
 	if m == nil {
-		return 0, 0, false
+		return VMCPU{}, false
 	}
 	type point struct{ total, idle float64 }
 	byTS := map[int64]*point{}
@@ -260,24 +274,50 @@ func dropletCPU(m *godo.MetricsResponse) (avg, maxPct float64, ok bool) {
 		}
 	}
 	if len(byTS) < 2 {
-		return 0, 0, false
+		return VMCPU{}, false
 	}
 	keys := make([]int64, 0, len(byTS))
 	for k := range byTS {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	first, last := byTS[keys[0]], byTS[keys[len(keys)-1]]
-	if dt := last.total - first.total; dt > 0 {
-		avg = (1 - (last.idle-first.idle)/dt) * 100
-	}
+	type bucket struct{ weighted, ms float64 }
+	hours := map[int64]*bucket{}
+	var maxSample float64
 	for i := 1; i < len(keys); i++ {
 		a, b := byTS[keys[i-1]], byTS[keys[i]]
-		if dt := b.total - a.total; dt > 0 {
-			maxPct = max(maxPct, (1-(b.idle-a.idle)/dt)*100)
+		dt := b.total - a.total
+		if dt <= 0 {
+			continue
+		}
+		util := (1 - (b.idle-a.idle)/dt) * 100
+		maxSample = max(maxSample, util)
+		// Spread the interval over every hour it covers (timestamps are Unix ms),
+		// so hourly coverage is right whatever sample spacing the API picks.
+		for t := keys[i-1]; t < keys[i]; {
+			h := t / hourMS
+			end := min((h+1)*hourMS, keys[i])
+			bk := hours[h]
+			if bk == nil {
+				bk = &bucket{}
+				hours[h] = bk
+			}
+			dur := float64(end - t)
+			bk.weighted += util * dur
+			bk.ms += dur
+			t = end
 		}
 	}
-	return avg, maxPct, true
+	hourly := make([]float64, 0, len(hours))
+	for _, bk := range hours {
+		if bk.ms > 0 {
+			hourly = append(hourly, bk.weighted/bk.ms)
+		}
+	}
+	if len(hourly) == 0 {
+		return VMCPU{}, false
+	}
+	return hourlyCPU(hourly, maxSample), true
 }
 
 func (s *DOScanner) scanDatabases(ctx context.Context, c *godo.Client, account string) ([]WasteFinding, error) {

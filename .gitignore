@@ -1,7 +1,10 @@
 bin/
+dist/
+_site/
 coverage.out
 coverage.html
 *.test
 /torqbit
 .env
 patches/
+*.report.md

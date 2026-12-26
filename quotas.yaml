@@ -160,7 +160,7 @@ audit:
   aws:
     # Empty = the SDK default region; ["all"] = every enabled region.
     regions: [us-east-1]
-    profile: "opsflow"
+    profile: "default"
   gcp:
     # Empty = project of the application default credentials.
     projects: []

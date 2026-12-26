@@ -45,10 +45,54 @@ func TestAWSPricesScaleWithSize(t *testing.T) {
 	}
 }
 
-func TestRecommendVMSteps(t *testing.T) {
-	if recommendVMSteps(1, 10) != 2 || recommendVMSteps(3, 20) != 1 || recommendVMSteps(3, 45) != 0 {
-		t.Fatal("unexpected step policy")
+func TestVMSteps(t *testing.T) {
+	cases := []struct {
+		cpu  VMCPU
+		want int
+	}{
+		{VMCPU{Avg: 1, P95Hourly: 3, MaxHourly: 10, Max1m: 99}, 2},  // one-minute spikes do not matter
+		{VMCPU{Avg: 1, P95Hourly: 3, MaxHourly: 30, Max1m: 99}, 1},  // one busy hour: halve only
+		{VMCPU{Avg: 3, P95Hourly: 20, MaxHourly: 45, Max1m: 99}, 1}, // not idle enough for two steps
+		{VMCPU{Avg: 3, P95Hourly: 31, MaxHourly: 45, Max1m: 99}, 0}, // sustained busy hours
+		{VMCPU{Avg: 1, P95Hourly: 2, MaxHourly: 55, Max1m: 99}, 0},  // one hour would saturate
 	}
+	for _, c := range cases {
+		if got := vmSteps(c.cpu); got != c.want {
+			t.Errorf("vmSteps(%+v) = %d, want %d", c.cpu, got, c.want)
+		}
+	}
+}
+
+func TestHourlyCPU(t *testing.T) {
+	hourly := make([]float64, 168)
+	for i := range hourly {
+		hourly[i] = 1
+	}
+	hourly[10], hourly[20] = 40, 12 // one busy hour, one moderate hour
+	c := hourlyCPU(hourly, 99)
+	approx(t, "avg", c.Avg, (166+40+12)/168.0)
+	if c.P95Hourly != 1 || c.MaxHourly != 40 || c.Max1m != 99 || c.Hours != 168 {
+		t.Fatalf("hourlyCPU = %+v", c)
+	}
+	if hourlyCPU(nil, 50) != (VMCPU{}) {
+		t.Fatal("empty input")
+	}
+}
+
+func TestAWSMetricStatCPU(t *testing.T) {
+	m := metricStat{avg: 2, max: 97, points: 4, hourly: []float64{1, 2, 3, 2}}
+	c := m.cpu()
+	if c.MaxHourly != 3 || c.Max1m != 97 || c.Hours != 4 {
+		t.Fatalf("cpu() = %+v", c)
+	}
+}
+
+func TestGCPPercentCPU(t *testing.T) {
+	st := seriesStat{avg: 0.02, max: 0.9, hourly: []float64{0.01, 0.02, 0.03}}
+	c := st.percentCPU(0.95)
+	approx(t, "avg", c.Avg, 2)
+	approx(t, "busiest hour", c.MaxHourly, 3)
+	approx(t, "busiest sample", c.Max1m, 95)
 }
 
 func TestRDSRules(t *testing.T) {
@@ -127,12 +171,56 @@ func TestDropletCPU(t *testing.T) {
 		{Metric: metrics.Metric{"mode": "idle"}, Values: []metrics.SamplePair{{Timestamp: 0, Value: 0}, {Timestamp: 60000, Value: 98}, {Timestamp: 120000, Value: 188}}},
 		{Metric: metrics.Metric{"mode": "user"}, Values: []metrics.SamplePair{{Timestamp: 0, Value: 0}, {Timestamp: 60000, Value: 2}, {Timestamp: 120000, Value: 12}}},
 	}}}
-	avg, mx, ok := dropletCPU(m)
+	cpu, ok := dropletCPU(m)
 	if !ok {
 		t.Fatal("not ok")
 	}
-	approx(t, "avg", avg, 6)
-	approx(t, "max", mx, 10)
+	approx(t, "avg", cpu.Avg, 6)
+	approx(t, "busiest sample", cpu.Max1m, 10)
+	if cpu.Hours != 1 {
+		t.Fatalf("hours = %d", cpu.Hours)
+	}
+}
+
+// A one-minute 100% spike inside an otherwise idle hour must not make the
+// hour look busy, and samples spaced over 2 hours still cover both hours.
+func TestDropletCPUHourly(t *testing.T) {
+	const minute, hour = 60_000, 3_600_000
+	// Cumulative CPU-seconds: 60s of CPU per minute; idle except one busy minute.
+	var idle, user []metrics.SamplePair
+	var idleSec, userSec float64
+	for i := 0; i <= 120; i++ {
+		ts := metrics.Time(int64(i) * minute)
+		idle = append(idle, metrics.SamplePair{Timestamp: ts, Value: metrics.SampleValue(idleSec)})
+		user = append(user, metrics.SamplePair{Timestamp: ts, Value: metrics.SampleValue(userSec)})
+		if i == 30 {
+			userSec += 60 // the spike minute
+		} else {
+			idleSec += 59.4
+			userSec += 0.6
+		}
+	}
+	m := &godo.MetricsResponse{Data: godo.MetricsData{Result: []metrics.SampleStream{
+		{Metric: metrics.Metric{"mode": "idle"}, Values: idle},
+		{Metric: metrics.Metric{"mode": "user"}, Values: user},
+	}}}
+	cpu, ok := dropletCPU(m)
+	if !ok || cpu.Hours != 2 {
+		t.Fatalf("cpu = %+v %v", cpu, ok)
+	}
+	approx(t, "busiest sample", cpu.Max1m, 100)
+	if cpu.MaxHourly > 3 {
+		t.Fatalf("one busy minute made the hour %.1f%%", cpu.MaxHourly)
+	}
+
+	// Sparse samples: one every 2 hours still count as 2 covered hours each.
+	sparse := &godo.MetricsResponse{Data: godo.MetricsData{Result: []metrics.SampleStream{
+		{Metric: metrics.Metric{"mode": "idle"}, Values: []metrics.SamplePair{{Timestamp: 0, Value: 0}, {Timestamp: 2 * hour, Value: 7000}, {Timestamp: 4 * hour, Value: 14000}}},
+		{Metric: metrics.Metric{"mode": "user"}, Values: []metrics.SamplePair{{Timestamp: 0, Value: 0}, {Timestamp: 2 * hour, Value: 200}, {Timestamp: 4 * hour, Value: 400}}},
+	}}}
+	if cpu, ok := dropletCPU(sparse); !ok || cpu.Hours != 4 {
+		t.Fatalf("sparse: %+v %v", cpu, ok)
+	}
 }
 
 func TestParseDBMetrics(t *testing.T) {

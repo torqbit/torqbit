@@ -224,11 +224,20 @@ func (s *AWSScanner) scanEC2(ctx context.Context, e ec2API, cw cloudwatchAPI, ac
 	var out []WasteFinding
 	for _, in := range insts {
 		st, ok := stats[in.id]
-		if !ok || st.points < s.lookback*24/2 || st.avg >= s.vmIdlePct {
+		if !ok || st.points < s.lookback*24/2 {
+			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", "not enough CPU history")
 			continue
 		}
-		steps := recommendVMSteps(st.avg, st.max)
+		cpu := st.cpu()
+		if cpu.Avg >= s.vmIdlePct {
+			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", "average CPU at or above vm_idle_cpu_percent",
+				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
+			continue
+		}
+		steps := vmSteps(cpu)
 		if steps == 0 {
+			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", skipPeakCPU,
+				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
 			continue
 		}
 		rec, ok := DownsizeInstanceType(in.typ, steps, "nano")
@@ -242,7 +251,7 @@ func (s *AWSScanner) scanEC2(ctx context.Context, e ec2API, cw cloudwatchAPI, ac
 			continue
 		}
 		cmd := awsResizeCmd(region, in.id, rec)
-		out = append(out, vmFinding(ProviderAWS, in.id, in.name, account, region, in.typ, rec, cur, nxt, st.avg, st.max, s.lookback, cmd))
+		out = append(out, vmFinding(ProviderAWS, in.id, in.name, account, region, in.typ, rec, cur, nxt, cpu, s.lookback, cmd))
 	}
 	return out, nil
 }
@@ -300,7 +309,7 @@ func (s *AWSScanner) scanRDS(ctx context.Context, r rdsAPI, cw cloudwatchAPI, ac
 		if d.multiAZ {
 			hourly *= 2
 		}
-		f, ok := rdsFinding(account, region, d.id, d.class, d.engine, d.multiAZ, hourly, c.avg, c.max, n.max, s.dbIdlePct, s.lookback)
+		f, ok := rdsFinding(account, region, d.id, d.class, d.engine, d.multiAZ, hourly, c.avg, c.cpu().MaxHourly, n.max, s.dbIdlePct, s.lookback)
 		if ok {
 			out = append(out, f)
 		}
@@ -427,9 +436,13 @@ func ebsFinding(account, region, id, name, volType string, sizeGiB int64, ageDay
 }
 
 type metricStat struct {
-	avg, max float64
+	avg, max float64 // mean of hourly Averages; largest hourly Maximum
 	points   int
+	hourly   []float64 // hourly Averages
 }
+
+// cpu summarises a CPUUtilization stat for sizing.
+func (m metricStat) cpu() VMCPU { return hourlyCPU(m.hourly, m.max) }
 
 // metricStats fetches hourly Average and Maximum for one metric across many
 // resources with batched GetMetricData calls (<=500 queries per call).
@@ -457,8 +470,7 @@ func (s *AWSScanner) metricStats(ctx context.Context, cw cloudwatchAPI, namespac
 				})
 			}
 		}
-		sums := map[string]float64{}
-		counts := map[string]int{}
+		hourly := map[string][]float64{}
 		maxes := map[string]float64{}
 		p := cloudwatch.NewGetMetricDataPaginator(cw, &cloudwatch.GetMetricDataInput{
 			StartTime: aws.Time(start), EndTime: aws.Time(end), MetricDataQueries: queries,
@@ -472,8 +484,7 @@ func (s *AWSScanner) metricStats(ctx context.Context, cw cloudwatchAPI, namespac
 				qid := aws.ToString(r.Id)
 				for _, v := range r.Values {
 					if qid[0] == 'a' {
-						sums[qid[1:]] += v
-						counts[qid[1:]]++
+						hourly[qid[1:]] = append(hourly[qid[1:]], v)
 					} else {
 						maxes[qid[1:]] = math.Max(maxes[qid[1:]], v)
 					}
@@ -482,10 +493,15 @@ func (s *AWSScanner) metricStats(ctx context.Context, cw cloudwatchAPI, namespac
 		}
 		for i, id := range chunk {
 			k := fmt.Sprint(i)
-			if counts[k] == 0 {
+			h := hourly[k]
+			if len(h) == 0 {
 				continue
 			}
-			out[id] = metricStat{avg: sums[k] / float64(counts[k]), max: maxes[k], points: counts[k]}
+			var sum float64
+			for _, v := range h {
+				sum += v
+			}
+			out[id] = metricStat{avg: sum / float64(len(h)), max: maxes[k], points: len(h), hourly: h}
 		}
 	}
 	return out, nil

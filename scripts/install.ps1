@@ -1,0 +1,115 @@
+# Torqbit installer for Windows (PowerShell 5.1 or later).
+# Served at https://get.torqbit.com/install.ps1:
+#
+#   irm https://get.torqbit.com/install.ps1 | iex
+#
+# It downloads the latest GitHub release for this CPU (amd64 or arm64),
+# verifies its SHA-256 checksum, installs torqbit.exe for the current user
+# (no administrator rights needed) and adds it to the user PATH.
+#
+# Options, as environment variables set before running:
+#   $env:TORQBIT_VERSION      = "v1.2.0"           # default: latest
+#   $env:TORQBIT_INSTALL_DIR  = "C:\tools\torqbit"  # default: %LOCALAPPDATA%\Programs\torqbit
+#   $env:TORQBIT_REPO         = "torqbit/torqbit"
+#   $env:TORQBIT_DOWNLOAD_URL = "https://mirror.example.com/releases"  # default: GitHub
+#
+# Everything runs inside a script block invoked on the last line, so a
+# partially downloaded script runs nothing.
+
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is much faster without the progress bar
+    # PowerShell 5.1 may default to TLS 1.0, which GitHub rejects.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    $repo = if ($env:TORQBIT_REPO) { $env:TORQBIT_REPO } else { 'torqbit/torqbit' }
+    $binary = 'torqbit'
+
+    function Fail([string]$msg) {
+        Write-Host "torqbit install: error: $msg" -ForegroundColor Red
+        throw $msg
+    }
+
+    # CPU architecture. PROCESSOR_ARCHITEW6432 is set when a 32-bit shell runs on 64-bit Windows.
+    $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $arch = switch ($cpu) {
+        'AMD64' { 'amd64' }
+        'ARM64' { 'arm64' }
+        default { Fail "unsupported CPU architecture: $cpu (builds exist for amd64 and arm64)" }
+    }
+
+    $version = $env:TORQBIT_VERSION
+    if (-not $version -or $version -eq 'latest') {
+        try {
+            $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'torqbit-installer' } `
+                -Uri "https://api.github.com/repos/$repo/releases/latest"
+            $version = $release.tag_name
+        } catch {
+            Fail "could not find a release of $repo. Is one published at https://github.com/$repo/releases ?"
+        }
+    }
+    if (-not $version.StartsWith('v')) { $version = "v$version" }
+    $num = $version.Substring(1)
+
+    $name = "${binary}_${num}_windows_${arch}"
+    $base = if ($env:TORQBIT_DOWNLOAD_URL) { $env:TORQBIT_DOWNLOAD_URL.TrimEnd('/') } else { "https://github.com/$repo/releases" }
+    $base = "$base/download/$version"
+
+    $dir = if ($env:TORQBIT_INSTALL_DIR) { $env:TORQBIT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\torqbit' }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("torqbit-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+
+    try {
+        Write-Host "Installing torqbit $version for windows/$arch"
+        $zip = Join-Path $tmp "$name.zip"
+        $sums = Join-Path $tmp 'checksums.txt'
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$name.zip" -OutFile $zip
+        } catch {
+            Fail "download failed: $base/$name.zip (does release $version have a windows/$arch build?)"
+        }
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/${binary}_${num}_checksums.txt" -OutFile $sums
+        } catch {
+            Fail "download failed: $base/${binary}_${num}_checksums.txt"
+        }
+
+        $want = $null
+        foreach ($line in Get-Content $sums) {
+            $parts = $line -split '\s+', 2
+            if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq "$name.zip") { $want = $parts[0].ToLower() }
+        }
+        if (-not $want) { Fail "$name.zip is not listed in the release checksums" }
+        $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+        if ($got -ne $want) { Fail "checksum mismatch for $name.zip (expected $want, got $got)" }
+
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $exe = Join-Path $tmp "$name\$binary.exe"
+        if (-not (Test-Path $exe)) { Fail "archive does not contain $name\$binary.exe" }
+
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $target = Join-Path $dir "$binary.exe"
+        try {
+            Copy-Item -Path $exe -Destination $target -Force
+        } catch {
+            Fail "could not write $target. If torqbit is running, stop it and run the installer again."
+        }
+
+        # Add the directory to the user PATH (persistent) and to this session.
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $entries = @($userPath -split ';' | Where-Object { $_ })
+        if ($entries -notcontains $dir) {
+            [Environment]::SetEnvironmentVariable('Path', (($entries + $dir) -join ';'), 'User')
+            Write-Host "Added $dir to your user PATH. Open a new terminal to use it everywhere."
+        }
+        if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
+
+        $installed = & $target version 2>$null
+        if (-not $installed) { $installed = "torqbit $version" }
+        Write-Host "Installed $installed to $target"
+        Write-Host ""
+        Write-Host "Try it:  torqbit audit --demo"
+    } finally {
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+}

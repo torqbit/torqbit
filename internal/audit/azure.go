@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -180,7 +181,7 @@ func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.M
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
 	type vm struct{ id, name, rg, region, size string }
 	var vms []vm
-	running := map[string]bool{}
+	power := map[string]string{} // lower-cased VM ID -> "running", "deallocated", ...
 	// statusOnly returns power state for every VM in one listing.
 	sp := c.NewListAllPager(&armcompute.VirtualMachinesClientListAllOptions{StatusOnly: to("true")})
 	for sp.More() {
@@ -193,12 +194,25 @@ func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.M
 				continue
 			}
 			for _, st := range v.Properties.InstanceView.Statuses {
-				if st.Code != nil && *st.Code == "PowerState/running" {
-					running[strings.ToLower(*v.ID)] = true
+				if st.Code != nil && strings.HasPrefix(*st.Code, "PowerState/") {
+					power[strings.ToLower(*v.ID)] = strings.TrimPrefix(*st.Code, "PowerState/")
 				}
 			}
 		}
 	}
+
+	var (
+		mu      sync.Mutex
+		out     []WasteFinding
+		skipped = map[string]int{}
+	)
+	skip := func(name, rg, size, reason string, attrs ...any) {
+		mu.Lock()
+		skipped[reason]++
+		mu.Unlock()
+		s.log.Debug("azure vm skipped", append([]any{"subscription", sub, "resource_group", rg, "vm", name, "size", size, "reason", reason}, attrs...)...)
+	}
+
 	p := c.NewListAllPager(nil)
 	for p.More() {
 		page, err := p.NextPage(ctx)
@@ -209,38 +223,78 @@ func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.M
 			if v.ID == nil || v.Name == nil || v.Properties == nil || v.Properties.HardwareProfile == nil || v.Properties.HardwareProfile.VMSize == nil {
 				continue
 			}
-			if !running[strings.ToLower(*v.ID)] || v.Properties.VirtualMachineScaleSet != nil ||
-				azureTagTrue(v.Tags, "torqbit-ignore") || azureIsAKSNode(v.Tags) {
-				continue
+			rg, size := resourceGroup(*v.ID), string(*v.Properties.HardwareProfile.VMSize)
+			switch state := power[strings.ToLower(*v.ID)]; {
+			case state != "running":
+				if state == "" {
+					state = "unknown"
+				}
+				skip(*v.Name, rg, size, "not running: compute is not billed", "power_state", state)
+			case v.Properties.VirtualMachineScaleSet != nil:
+				skip(*v.Name, rg, size, "scale set member")
+			case azureIsAKSNode(v.Tags):
+				skip(*v.Name, rg, size, "AKS node: covered by the k8s audit")
+			case azureTagTrue(v.Tags, "torqbit-ignore"):
+				skip(*v.Name, rg, size, "tagged torqbit-ignore=true")
+			case v.Properties.TimeCreated != nil && v.Properties.TimeCreated.After(cutoff):
+				skip(*v.Name, rg, size, fmt.Sprintf("created less than %d days ago", s.lookback))
+			default:
+				vms = append(vms, vm{*v.ID, *v.Name, rg, deref(v.Location), size})
 			}
-			if v.Properties.TimeCreated != nil && v.Properties.TimeCreated.After(cutoff) {
-				continue // not enough history
-			}
-			vms = append(vms, vm{*v.ID, *v.Name, resourceGroup(*v.ID), deref(v.Location), string(*v.Properties.HardwareProfile.VMSize)})
 		}
 	}
-	var (
-		mu  sync.Mutex
-		out []WasteFinding
-	)
+
 	err = s.forEach(ctx, len(vms), func(i int) error {
 		v := vms[i]
+		if _, ok := AzureVMHourlyPrice(v.size); !ok {
+			skip(v.name, v.rg, v.size, skipUnknownSize) // no point fetching metrics
+			return nil
+		}
 		st, err := s.metrics(ctx, mc, v.id, "Percentage CPU", "Average,Maximum")
 		if err != nil {
 			return fmt.Errorf("%s metrics: %w", v.name, err)
 		}
-		cpu, ok := st["Percentage CPU"]
-		if !ok || cpu.points < s.lookback*24/2 || cpu.avg >= s.vmIdlePct {
+		cpu := st["Percentage CPU"]
+		if need := s.lookback * 24 / 2; cpu.points < need {
+			skip(v.name, v.rg, v.size, "not enough CPU history", "hourly_points", cpu.points, "needed", need)
 			return nil
 		}
-		if f, ok := azureVMFinding(sub, v.region, v.rg, v.name, v.size, cpu.avg, cpu.max, s.lookback); ok {
-			mu.Lock()
-			out = append(out, f)
-			mu.Unlock()
+		usage := VMCPU{Avg: cpu.avg, P95Hourly: cpu.p95Avg, MaxHourly: cpu.maxAvg, Max1m: cpu.max, Hours: cpu.points}
+		cpuAttrs := []any{"cpu_avg_pct", round1(usage.Avg), "cpu_p95_hour_pct", round1(usage.P95Hourly),
+			"cpu_busiest_hour_pct", round1(usage.MaxHourly), "cpu_busiest_minute_pct", round1(usage.Max1m)}
+		if cpu.avg >= s.vmIdlePct {
+			skip(v.name, v.rg, v.size, "average CPU at or above vm_idle_cpu_percent", append(cpuAttrs, "threshold_pct", s.vmIdlePct)...)
+			return nil
 		}
+		f, why := azureVMFinding(sub, v.region, v.rg, v.name, v.size, usage, s.lookback)
+		if why != "" {
+			skip(v.name, v.rg, v.size, why, cpuAttrs...)
+			return nil
+		}
+		mu.Lock()
+		out = append(out, f)
+		mu.Unlock()
 		return nil
 	})
+
+	if total := len(out) + sum(skipped); total > 0 {
+		attrs := []any{"subscription", sub, "vms", total, "flagged", len(out)}
+		for _, r := range sortedKeys(skipped) {
+			attrs = append(attrs, "skipped: "+r, skipped[r])
+		}
+		s.log.Info("azure vms evaluated (--log-level debug lists each skipped VM)", attrs...)
+	}
 	return out, err
+}
+
+func round1(f float64) float64 { return math.Round(f*10) / 10 }
+
+func sum(m map[string]int) int {
+	n := 0
+	for _, v := range m {
+		n += v
+	}
+	return n
 }
 
 func (s *AzureScanner) scanDisks(ctx context.Context, sub string, _ *armmonitor.MetricsClient) ([]WasteFinding, error) {
@@ -416,7 +470,7 @@ func (s *AzureScanner) evaluateDBs(ctx context.Context, mc *armmonitor.MetricsCl
 			return nil
 		}
 		d := dbs[i]
-		d.AvgCPU, d.MaxCPU = cpu.avg, cpu.max
+		d.AvgCPU, d.MaxCPU = cpu.avg, cpu.maxAvg // busiest hour, not busiest minute
 		if c, ok := st[connMetric]; ok && c.points > 0 {
 			d.HaveConns = true
 			d.MaxConns = c.max
@@ -437,6 +491,7 @@ func (s *AzureScanner) evaluateDBs(ctx context.Context, mc *armmonitor.MetricsCl
 type azureStat struct {
 	avg, max, total float64
 	points          int
+	p95Avg, maxAvg  float64 // over the hourly averages
 }
 
 // metrics reads hourly Average / Maximum / Total over the lookback window.
@@ -459,10 +514,12 @@ func (s *AzureScanner) metrics(ctx context.Context, mc *armmonitor.MetricsClient
 		}
 		var st azureStat
 		var sum float64
+		var avgs []float64
 		for _, ts := range m.Timeseries {
 			for _, v := range ts.Data {
 				if v.Average != nil {
 					sum += *v.Average
+					avgs = append(avgs, *v.Average)
 					st.points++
 				}
 				if v.Maximum != nil {
@@ -475,6 +532,9 @@ func (s *AzureScanner) metrics(ctx context.Context, mc *armmonitor.MetricsClient
 		}
 		if st.points > 0 {
 			st.avg = sum / float64(st.points)
+			sort.Float64s(avgs)
+			st.maxAvg = avgs[len(avgs)-1]
+			st.p95Avg = percentile(avgs, 0.95)
 		} else if st.total > 0 {
 			st.points = 1
 		}

@@ -40,27 +40,97 @@ func ParseAzureSize(name string) (AzureSize, bool) {
 	return AzureSize{Family: m[1], VCPUs: n, Features: m[3], Version: m[4]}, true
 }
 
-// DownsizeAzureSize halves the vCPU count `steps` times within the same
-// series. Only power-of-two sizes are halved, because those exist in every
-// general-purpose series. The floor is 2 vCPUs (1 for B-series).
-func DownsizeAzureSize(name string, steps int) (string, bool) {
-	s, ok := ParseAzureSize(name)
-	if !ok || s.VCPUs&(s.VCPUs-1) != 0 {
-		return "", false
+// Skip reasons for VMs and SKUs that get no downsizing recommendation. They
+// are logged so an audit can explain every resource it did not flag.
+const (
+	skipUnknownSize = "size name not recognised or not priced"
+	skipSmallest    = "already the smallest size Torqbit recommends in its series"
+	skipNotHalvable = "vCPU count is not a power of two, so there is no size with half the vCPUs"
+	skipPeakCPU     = "busy hours: 95th-percentile hour is 30% CPU or more, or the busiest hour is 50% or more"
+)
+
+// azureLegacySize describes a Dv2 / DSv2 size. Their names number the size
+// within the series ("DS12" = 4 vCPU, 28 GiB), not the vCPU count, so they
+// cannot be parsed like newer sizes.
+type azureLegacySize struct {
+	vcpus  int
+	hourly float64 // East US Linux pay-as-you-go, approximate
+	next   string  // next smaller size in the same chain, "" at the floor
+}
+
+var azureLegacySizes = func() map[string]azureLegacySize {
+	out := map[string]azureLegacySize{}
+	// General purpose (3.5 GiB per vCPU) and memory optimised (7 GiB per vCPU)
+	// chains; D1_v2 (1 vCPU) exists but is below the 2-vCPU floor.
+	chains := [][]struct {
+		n, vcpus int
+		hourly   float64
+	}{
+		{{2, 2, 0.114}, {3, 4, 0.229}, {4, 8, 0.458}, {5, 16, 0.916}},
+		{{11, 2, 0.148}, {12, 4, 0.296}, {13, 8, 0.593}, {14, 16, 1.186}, {15, 20, 1.482}},
 	}
-	floor := 2
-	if s.Family == "B" {
-		floor = 1
+	for _, prefix := range []string{"D", "DS"} {
+		for _, chain := range chains {
+			for i, sz := range chain {
+				next := ""
+				if i > 0 {
+					next = fmt.Sprintf("Standard_%s%d_v2", prefix, chain[i-1].n)
+				}
+				out[fmt.Sprintf("Standard_%s%d_v2", prefix, sz.n)] = azureLegacySize{sz.vcpus, sz.hourly, next}
+			}
+		}
+	}
+	return out
+}()
+
+// azureVMFloor is the smallest vCPU count Torqbit recommends for a size.
+// Only the original B-series has 1-vCPU sizes (B1ls, B1s, B1ms); B-series v2
+// (Bsv2, Basv2, Bpsv2) starts at 2 vCPUs.
+func azureVMFloor(s AzureSize) int {
+	if s.Family == "B" && s.Version == "" {
+		return 1
+	}
+	return 2
+}
+
+// azureDownsize steps a size down `steps` times within its series. Newer
+// sizes halve their vCPU count each step. It returns the recommendation, or
+// "" and the reason there is none.
+func azureDownsize(name string, steps int) (string, string) {
+	if l, ok := azureLegacySizes[name]; ok {
+		rec := ""
+		for i := 0; i < steps && l.next != ""; i++ {
+			rec = l.next
+			l = azureLegacySizes[rec]
+		}
+		if rec == "" {
+			return "", skipSmallest
+		}
+		return rec, ""
+	}
+	s, ok := ParseAzureSize(name)
+	if !ok {
+		return "", skipUnknownSize
+	}
+	floor := azureVMFloor(s)
+	if s.VCPUs <= floor {
+		return "", skipSmallest
+	}
+	if s.VCPUs&(s.VCPUs-1) != 0 {
+		return "", skipNotHalvable
 	}
 	n := s.VCPUs
 	for i := 0; i < steps && n/2 >= floor; i++ {
 		n /= 2
 	}
-	if n == s.VCPUs {
-		return "", false
-	}
 	s.VCPUs = n
-	return s.String(), true
+	return s.String(), ""
+}
+
+// DownsizeAzureSize is azureDownsize without the reason.
+func DownsizeAzureSize(name string, steps int) (string, bool) {
+	rec, _ := azureDownsize(name, steps)
+	return rec, rec != ""
 }
 
 // azureVMVCPUHour is the approximate East US Linux pay-as-you-go price per
@@ -84,6 +154,9 @@ func azureFeatureDiscount(features string) float64 {
 
 // AzureVMHourlyPrice estimates a VM size's hourly price.
 func AzureVMHourlyPrice(name string) (float64, bool) {
+	if l, ok := azureLegacySizes[name]; ok {
+		return l.hourly, true
+	}
 	s, ok := ParseAzureSize(name)
 	if !ok {
 		return 0, false
@@ -191,25 +264,31 @@ func azureVMResizeCmd(sub, rg, name, size string) string {
 
 // --- findings --------------------------------------------------------------
 
-func azureVMFinding(sub, region, rg, name, size string, avgCPU, maxCPU float64, lookback int) (WasteFinding, bool) {
-	steps := recommendVMSteps(avgCPU, maxCPU)
+// azureVMFinding applies the downsizing rules to a VM whose average CPU is
+// already below the idle threshold. With no recommendation it returns the
+// reason instead.
+func azureVMFinding(sub, region, rg, name, size string, cpu VMCPU, lookback int) (WasteFinding, string) {
+	if _, ok := AzureVMHourlyPrice(size); !ok {
+		return WasteFinding{}, skipUnknownSize
+	}
+	steps := vmSteps(cpu)
 	if steps == 0 {
-		return WasteFinding{}, false
+		return WasteFinding{}, skipPeakCPU
 	}
-	rec, ok := DownsizeAzureSize(size, steps)
+	rec, why := azureDownsize(size, steps)
+	if rec == "" {
+		return WasteFinding{}, why
+	}
+	cur, _ := AzureVMHourlyPrice(size)
+	nxt, ok := AzureVMHourlyPrice(rec)
 	if !ok {
-		return WasteFinding{}, false
+		return WasteFinding{}, skipUnknownSize
 	}
-	cur, ok1 := AzureVMHourlyPrice(size)
-	nxt, ok2 := AzureVMHourlyPrice(rec)
-	if !ok1 || !ok2 {
-		return WasteFinding{}, false
-	}
-	f := vmFinding(ProviderAzure, name, name, sub, region, size, rec, cur, nxt, avgCPU, maxCPU, lookback, azureVMResizeCmd(sub, rg, name, rec))
+	f := vmFinding(ProviderAzure, name, name, sub, region, size, rec, cur, nxt, cpu, lookback, azureVMResizeCmd(sub, rg, name, rec))
 	f.ID = fmt.Sprintf("azure/vm/%s/%s", rg, name)
 	f.ResourceName = rg + "/" + name
 	f.Actions[0].Description = fmt.Sprintf("Resize %s from %s to %s (the VM restarts; deallocate first if the size is unavailable on its host)", name, size, rec)
-	return f, true
+	return f, ""
 }
 
 // AzureDBKind identifies the database service.
