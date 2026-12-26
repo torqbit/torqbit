@@ -5,8 +5,9 @@
 #   - or run it by hand:  Actions → Release → Run workflow, enter v1.2.0
 #                         (the tag is created on the selected branch's latest commit)
 #
-# Jobs: test → build (all six platforms, cross-compiled on Linux) → smoke
-# (each OS installs its binary with the real installer and runs it) → publish.
+# Jobs: test → build (six platforms in parallel, cross-compiled on Linux) →
+# package (merge + checksums) → smoke (each OS installs its binary with the
+# real installer and runs it) → publish.
 # Nothing is published unless every earlier job passes.
 #
 # Checkout: this repository uses SHA-256 object names, which actions/checkout
@@ -49,6 +50,9 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      smoke: ${{ steps.meta.outputs.smoke }}
     steps:
       - name: Check version
         run: |
@@ -70,39 +74,6 @@ jobs:
           fi
           echo "Testing $(git rev-parse HEAD) ($(git rev-parse --show-object-format) repository)"
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Vet and check formatting
-        run: |
-          go vet ./...
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::files need gofmt"; exit 1; }
-
-      - name: Test
-        run: go test -race -count=1 ./...
-
-  build:
-    name: Build
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      commit: ${{ steps.meta.outputs.commit }}
-      smoke: ${{ steps.meta.outputs.smoke }}
-    steps:
-      - name: Check out
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
-          if git rev-parse --verify --quiet "refs/remotes/origin/$SOURCE_REF" > /dev/null; then
-            git checkout --quiet "origin/$SOURCE_REF"
-          else
-            git checkout --quiet "$SOURCE_REF"
-          fi
-
       - name: Release metadata
         id: meta
         env:
@@ -118,10 +89,101 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build all platforms
+      - name: Vet and check formatting
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::files need gofmt"; exit 1; }
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+  # One job per platform, in parallel. Each cold build compiles the whole
+  # dependency tree (Kubernetes, AWS, Azure and Google Cloud SDKs) for its
+  # OS/CPU, about 3.5 minutes on a 2-CPU runner; one after another, six took
+  # over 20 minutes. Each platform also keeps its own build cache, keyed by
+  # go.sum, so later releases mostly skip recompiling the dependencies.
+  build:
+    name: Build ${{ matrix.target }}
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64]
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "$COMMIT" # exactly the commit the Test job tested
+
+      - name: Name the cache and artifact
+        id: names
+        env:
+          TARGET: ${{ matrix.target }}
+        run: echo "slug=${TARGET//\//-}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false # the cache below is per platform; setup-go's is shared
+
+      - name: Restore the Go build cache for ${{ matrix.target }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-release-${{ steps.names.outputs.slug }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-release-${{ steps.names.outputs.slug }}-
+
+      - name: Build ${{ matrix.target }}
+        env:
+          TARGETS: ${{ matrix.target }}
         run: |
           command -v zip > /dev/null || sudo apt-get install -y -qq zip
-          COMMIT=$(git rev-parse --short HEAD) DATE=$(git log -1 --format=%cI) scripts/build.sh "$VERSION"
+          CHECKSUMS=0 COMMIT=$(git rev-parse --short HEAD) DATE=$(git log -1 --format=%cI) scripts/build.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ steps.names.outputs.slug }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Merge the six archives into one dist/ with a single checksum file.
+  package:
+    name: Package
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "$COMMIT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write checksums
+        run: |
+          shopt -s nullglob
+          archives=(dist/*.tar.gz dist/*.zip)
+          [ ${#archives[@]} -eq 6 ] || { echo "::error::expected 6 archives, got ${#archives[@]}"; ls -l dist; exit 1; }
+          scripts/build.sh --checksums "$VERSION"
+          cat dist/*_checksums.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,12 +198,12 @@ jobs:
 
   smoke:
     name: Smoke test ${{ matrix.target }}
-    needs: build
+    needs: [test, package]
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.build.outputs.smoke) }}
+        include: ${{ fromJSON(needs.test.outputs.smoke) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/download-artifact@v4
@@ -194,7 +256,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, smoke]
+    needs: [test, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -232,7 +294,7 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ needs.build.outputs.commit }}
+          COMMIT: ${{ needs.test.outputs.commit }}
           PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
         run: |
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
