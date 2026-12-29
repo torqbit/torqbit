@@ -1,5 +1,5 @@
-# Checks every pull request and every push to main, for the open-source build
-# and the build with -tags ee.
+# Checks every pull request and every push to main. The build with -tags ee is
+# off for now, see the matrix below.
 #
 # Checkout uses git instead of actions/checkout, which does not handle this
 # repository's SHA-256 object names (see release.yml).
@@ -28,7 +28,8 @@ jobs:
       matrix:
         include:
           - { edition: open source, tags: "" }
-          - { edition: enterprise, tags: ee }
+          # Turn this on again when ee/ gets its first feature:
+          # - { edition: enterprise, tags: ee }
     env:
       TAGS: ${{ matrix.tags }}
     steps:

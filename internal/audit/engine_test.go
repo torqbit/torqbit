@@ -148,7 +148,8 @@ func TestFailedMetricsLeaveResourcesUnjudged(t *testing.T) {
 	mc := metricsfake.NewSimpleClientset()
 	mc.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("down") })
 	s.metrics = mc
-	sum := Run(t.Context(), []Scanner{NewScanner(s, defaultEngine())}, RunOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// Explicit: the machine running the test may have no kubeconfig.
+	sum := Run(t.Context(), []Scanner{NewScanner(s, defaultEngine())}, RunOptions{Explicit: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if sum.Providers[0].Status != StatusError || len(sum.Findings) != 0 {
 		t.Fatalf("status %+v, %d findings", sum.Providers[0], len(sum.Findings))
 	}
