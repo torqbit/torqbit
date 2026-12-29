@@ -1,0 +1,30 @@
+{
+ "total_count": 2,
+ "jobs": [
+  {
+   "id": 14,
+   "name": "mac",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-20T10:00:00Z",
+   "completed_at": "2026-12-20T10:03:00Z",
+   "labels": [
+    "macos-15"
+   ]
+  },
+  {
+   "id": 15,
+   "name": "gpu",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-20T10:00:00Z",
+   "completed_at": "2026-12-20T10:03:00Z",
+   "labels": [
+    "self-hosted",
+    "linux"
+   ]
+  }
+ ]
+}

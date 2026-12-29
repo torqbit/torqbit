@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+/* The tokens of Clerk's Mosaic theme, under the names shadcn components use. */
+@theme {
+  /* SF Pro on Apple devices, as in the design. It may not be bundled, so others get Geist. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Geist Variable", system-ui, sans-serif;
+  /* The brand name, set as on torqbit.com. */
+  --font-brand: "Geist Variable", Arial, sans-serif;
+  --font-mono: "Fragment Mono", ui-monospace, monospace;
+  --font-weight-medium: 500;
+
+  --text-xs: 11px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-lg: 17px;
+  --text-lg--line-height: 24px;
+  --text-lg--letter-spacing: -0.01em;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  --color-background: #fff;
+  --color-foreground: #212126;
+  --color-muted: #f7f7f7;
+  --color-muted-foreground: #747686;
+  --color-primary: #372f35;
+  --color-primary-hover: #3b3e44;
+  --color-primary-foreground: #fff;
+  --color-border: #0000000f;
+  --color-ring: #372f35;
+  --color-off: #9394a1;
+  /* Text is darker than in the design, which is hard to read at this size. */
+  --color-danger: #ef4444;
+  --color-danger-foreground: #b91c1c;
+  --color-warning: #f36b16;
+  --color-warning-foreground: #c23a0c;
+  --color-success: #22c543;
+  --color-success-foreground: #15802a;
+
+  --shadow-card: 0 0 2px #00000014, 0 1px 2px #191c211f, 0 0 0 1px #0000000f;
+  --shadow-panel: 0 0 0 1px #0000000f, 0 1px 2px #0000000f, 0 0 2px #00000014;
+  --shadow-dialog: 0 5px 15px #00000014, 0 15px 35px -5px #00000033, 0 0 0 1px #0000000f;
+  --shadow-primary: inset 0 1px 1px #ffffff12, 0 1px 1px #0000003d, 0 2px 3px #00000033, 0 0 0 1px #372f35;
+  --shadow-outline: 0 0 0 1px #00000014, 0 1px 0 #00000005, 0 2px 3px -1px #00000014;
+  --shadow-field: 0 0 1px #0000001c, 0 0 0 1px #0000001c;
+  --shadow-badge: 0 2px 0 -1px #0000000a;
+}
+
+@layer base {
+  * { border-color: var(--color-border); }
+  body { @apply bg-muted font-sans text-sm text-foreground antialiased; }
+  button:not(:disabled), select { cursor: pointer; }
+  code { @apply font-mono text-[0.92em]; }
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

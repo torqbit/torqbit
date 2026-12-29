@@ -1,0 +1,5 @@
+{"volumes": [
+ {"id": "vol-1", "name": "minio-old", "size_gigabytes": 500, "created_at": "{{daysAgo 97}}", "region": {"slug": "nyc3"}, "droplet_ids": []},
+ {"id": "vol-2", "name": "in-use", "size_gigabytes": 100, "created_at": "{{daysAgo 97}}", "region": {"slug": "nyc3"}, "droplet_ids": [3]},
+ {"id": "vol-3", "name": "ignored", "size_gigabytes": 100, "created_at": "{{daysAgo 97}}", "region": {"slug": "nyc3"}, "droplet_ids": [], "tags": ["torqbit-ignore"]}
+], "links": {}, "meta": {"total": 3}}

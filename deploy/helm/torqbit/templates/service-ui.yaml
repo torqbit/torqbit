@@ -1,0 +1,18 @@
+{{- if .Values.ui.enabled }}
+# Separate from the gateway Service, so that exposing the gateway with a load
+# balancer does not expose the web interface.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "torqbit.uiName" . }}
+  labels:
+    {{- include "torqbit.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.ui.service.type }}
+  selector:
+    {{- include "torqbit.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: ui
+      port: {{ .Values.ui.service.port }}
+      targetPort: ui
+{{- end }}

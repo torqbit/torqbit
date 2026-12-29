@@ -1,0 +1,13 @@
+[
+ {
+  "team_id": "t-legal",
+  "team_alias": "legal",
+  "max_budget": 1000.0,
+  "members_with_roles": []
+ },
+ {
+  "team_id": "t-open",
+  "team_alias": "platform",
+  "max_budget": null
+ }
+]

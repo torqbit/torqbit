@@ -1,0 +1,114 @@
+[
+ {
+  "id": "do/db/db-1",
+  "provider": "do",
+  "category": "database-downsize",
+  "severity": "",
+  "account": "acme",
+  "region": "nyc3",
+  "resource_type": "ManagedDatabase",
+  "resource_id": "db-1",
+  "resource_name": "sessions (pg)",
+  "current": "db-s-4vcpu-8gb x3",
+  "recommended": "db-s-2vcpu-4gb x3",
+  "utilization": "cpu max 4.0%, conns max 9 (point-in-time sample)",
+  "reason": "CPU stays below 10%. Confirm with the Insights graph before resizing; resizes are online but cannot shrink disk.",
+  "monthly_cost_usd": 360,
+  "monthly_savings_usd": 180,
+  "metrics": {
+   "connections_max": 9,
+   "cpu_max_pct": 4
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize the cluster to the smaller plan",
+    "command": "doctl databases resize db-1 --size db-s-2vcpu-4gb --num-nodes 3 --wait"
+   }
+  ]
+ },
+ {
+  "id": "do/vm/1",
+  "provider": "do",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "acme",
+  "region": "nyc3",
+  "resource_type": "VirtualMachine",
+  "resource_id": "1",
+  "resource_name": "idle",
+  "current": "s-8vcpu-16gb",
+  "recommended": "s-4vcpu-8gb",
+  "utilization": "cpu avg 3.1% / p95 hour 3.1% / busiest hour 3.1% (7d)",
+  "reason": "Average CPU over 7 days is 3.1% and the 95th-percentile hour is 3.1%; after resizing, that hour stays under 60%. Short spikes (busiest sample 3%) are ignored.",
+  "monthly_cost_usd": 95.99999999999999,
+  "monthly_savings_usd": 47.99999999999999,
+  "metrics": {
+   "cpu_avg_pct": 3.125,
+   "cpu_max_hourly_pct": 3.125,
+   "cpu_max_pct": 3.125,
+   "cpu_p95_hourly_pct": 3.125
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize 1 from s-8vcpu-16gb to s-4vcpu-8gb (requires a stop/start)",
+    "command": "doctl compute droplet-action power-off 1 --wait && doctl compute droplet-action resize 1 --size s-4vcpu-8gb --wait && doctl compute droplet-action power-on 1 --wait"
+   }
+  ]
+ },
+ {
+  "id": "do/vm/2",
+  "provider": "do",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "acme",
+  "region": "nyc3",
+  "resource_type": "VirtualMachine",
+  "resource_id": "2",
+  "resource_name": "idle-big-disk",
+  "current": "s-8vcpu-16gb",
+  "recommended": "s-4vcpu-8gb",
+  "utilization": "cpu avg 3.1% / p95 hour 3.1% / busiest hour 3.1% (7d)",
+  "reason": "Average CPU over 7 days is 3.1% and the 95th-percentile hour is 3.1%; after resizing, that hour stays under 60%. Short spikes (busiest sample 3%) are ignored. The disk cannot shrink in place: snapshot and recreate on the smaller plan.",
+  "monthly_cost_usd": 95.99999999999999,
+  "monthly_savings_usd": 47.99999999999999,
+  "metrics": {
+   "cpu_avg_pct": 3.125,
+   "cpu_max_hourly_pct": 3.125,
+   "cpu_max_pct": 3.125,
+   "cpu_p95_hourly_pct": 3.125
+  },
+  "actions": [
+   {
+    "kind": "config",
+    "description": "Snapshot droplet 2 and create a new s-4vcpu-8gb droplet from the snapshot"
+   }
+  ]
+ },
+ {
+  "id": "do/volume/vol-1",
+  "provider": "do",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "acme",
+  "region": "nyc3",
+  "resource_type": "Volume",
+  "resource_id": "vol-1",
+  "resource_name": "minio-old",
+  "current": "500GB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "unattached, 97d old",
+  "reason": "Volume is not attached to any Droplet.",
+  "monthly_cost_usd": 50,
+  "monthly_savings_usd": 50,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the volume, then delete it",
+    "command": "doctl compute volume snapshot vol-1 --snapshot-name minio-old-torqbit-backup && doctl compute volume delete vol-1 --force",
+    "destructive": true
+   }
+  ]
+ }
+]

@@ -1,0 +1,5 @@
+{"sizes": [
+ {"slug": "s-2vcpu-4gb", "memory": 4096, "vcpus": 2, "disk": 80, "price_monthly": 24, "available": true},
+ {"slug": "s-4vcpu-8gb", "memory": 8192, "vcpus": 4, "disk": 160, "price_monthly": 48, "available": true},
+ {"slug": "s-8vcpu-16gb", "memory": 16384, "vcpus": 8, "disk": 320, "price_monthly": 96, "available": true}
+], "links": {}, "meta": {"total": 3}}

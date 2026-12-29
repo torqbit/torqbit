@@ -4,7 +4,8 @@ image:
   pullPolicy: IfNotPresent
 
 # The gateway keeps rate-limit windows in memory: limits apply per replica.
-# Run one replica, or divide your limits by the replica count.
+# Run one replica, or divide your limits by the replica count. The web
+# interface needs exactly one; set ui.enabled to false to run more.
 replicaCount: 1
 
 # Extra arguments for `torqbit serve`.
@@ -32,6 +33,39 @@ cloud:
   tokenKey: TORQBIT_CLOUD_TOKEN
 
 clusterName: ""
+
+# Web interface and API on port 8081, with the findings history in
+# /var/lib/torqbit. While it is on, /torqbit/v1/audit on the metrics port is
+# off, because that route has no login.
+ui:
+  enabled: true
+  adminSecret:
+    # Existing Secret with the admin password (at least 12 characters).
+    # Recommended, and needed if you render the chart with `helm template` or
+    # Argo CD. Empty = the chart creates one with a random password.
+    name: ""
+    key: password
+  service:
+    type: ClusterIP
+    port: 8081
+
+# Reaches the web interface from outside the cluster. Needs ui.enabled.
+# Torqbit speaks plain HTTP, so set tls or terminate TLS in the controller.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""           # e.g. torqbit.example.com
+  tls: []
+  #  - secretName: torqbit-tls
+  #    hosts: [torqbit.example.com]
+
+# Optional enterprise license. Everything in the open-source build works
+# without one.
+license:
+  secret:
+    name: ""
+    key: license
 
 # Contents of quotas.yaml (see the repository's quotas.yaml for every option).
 config:
@@ -73,11 +107,24 @@ service:
   gatewayPort: 8080
   metricsPort: 9090
 
-# Persist month-to-date budgets across restarts.
+# Keeps the findings history, snoozed and muted findings, API tokens and
+# month-to-date budgets when the pod is replaced. Without it they are lost.
 persistence:
   enabled: false
-  size: 64Mi
+  # Volumes cannot shrink, and only some storage classes can grow. If you
+  # already have a volume from chart 0.1.0, keep its size (64Mi by default).
+  size: 1Gi
   storageClass: ""
+
+# Extra volumes, for example Trivy reports (config.audit.trivy.reports) or a
+# directory with changed rules (config.server.rules_dir).
+extraVolumes: []
+#  - name: trivy-reports
+#    persistentVolumeClaim: {claimName: trivy-reports, readOnly: true}
+extraVolumeMounts: []
+#  - name: trivy-reports
+#    mountPath: /var/lib/trivy-reports
+#    readOnly: true
 
 # Extra pod labels. For AKS Workload Identity set:
 #   azure.workload.identity/use: "true"

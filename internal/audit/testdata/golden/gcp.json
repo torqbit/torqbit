@@ -1,0 +1,165 @@
+[
+ {
+  "id": "gcp/cloudsql/quiet-pg",
+  "provider": "gcp",
+  "category": "database-downsize",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1",
+  "resource_type": "CloudSQLInstance",
+  "resource_id": "quiet-pg",
+  "resource_name": "quiet-pg (POSTGRES_15)",
+  "current": "db-custom-8-30720 HA",
+  "recommended": "db-custom-4-15360",
+  "utilization": "cpu avg 6.2%, max conns 12 (7d)",
+  "reason": "Average CPU 6.2% is below 10% over 7 days. Tier changes restart the instance.",
+  "monthly_cost_usd": 788.984,
+  "monthly_savings_usd": 394.492,
+  "metrics": {
+   "connections_max": 12,
+   "cpu_avg_pct": 6.25,
+   "cpu_max_pct": 6.25
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Change the machine tier (causes a short restart)",
+    "command": "gcloud sql instances patch quiet-pg --project proj --tier=db-custom-4-15360"
+   }
+  ]
+ },
+ {
+  "id": "gcp/cloudsql/unused-mysql",
+  "provider": "gcp",
+  "category": "database-downsize",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1",
+  "resource_type": "CloudSQLInstance",
+  "resource_id": "unused-mysql",
+  "resource_name": "unused-mysql (MYSQL_8_0)",
+  "current": "db-n1-standard-4",
+  "recommended": "stop (activation-policy NEVER)",
+  "utilization": "cpu avg 1.6%, max conns 0 (7d)",
+  "reason": "No client connections in 7 days. Stopped instances bill only for storage.",
+  "monthly_cost_usd": 197.246,
+  "monthly_savings_usd": 197.246,
+  "metrics": {
+   "connections_max": 0,
+   "cpu_avg_pct": 1.5625,
+   "cpu_max_pct": 1.5625
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Stop the instance; restart any time with --activation-policy=ALWAYS",
+    "command": "gcloud sql instances patch unused-mysql --project proj --activation-policy=NEVER"
+   }
+  ]
+ },
+ {
+  "id": "gcp/disk/never-used",
+  "provider": "gcp",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1-b",
+  "resource_type": "PersistentDisk",
+  "resource_id": "never-used",
+  "resource_name": "never-used",
+  "current": "pd-balanced 250GB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "never attached",
+  "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
+  "monthly_cost_usd": 25,
+  "monthly_savings_usd": 25,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the disk, then delete it",
+    "command": "gcloud compute snapshots create never-used-torqbit-backup --project proj --source-disk never-used --source-disk-zone us-central1-b && gcloud compute disks delete never-used --project proj --zone us-central1-b --quiet",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "gcp/disk/orphan-ssd",
+  "provider": "gcp",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1-b",
+  "resource_type": "PersistentDisk",
+  "resource_id": "orphan-ssd",
+  "resource_name": "orphan-ssd",
+  "current": "pd-ssd 1000GB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "detached since 2026-09-14",
+  "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
+  "monthly_cost_usd": 170,
+  "monthly_savings_usd": 170,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the disk, then delete it",
+    "command": "gcloud compute snapshots create orphan-ssd-torqbit-backup --project proj --source-disk orphan-ssd --source-disk-zone us-central1-b && gcloud compute disks delete orphan-ssd --project proj --zone us-central1-b --quiet",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "gcp/disk/regional",
+  "provider": "gcp",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1",
+  "resource_type": "PersistentDisk",
+  "resource_id": "regional",
+  "resource_name": "regional",
+  "current": "pd-standard 100GB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "never attached",
+  "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
+  "monthly_cost_usd": 4,
+  "monthly_savings_usd": 4,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the disk, then delete it",
+    "command": "gcloud compute snapshots create regional-torqbit-backup --project proj --source-disk regional --source-disk-zone us-central1 && gcloud compute disks delete regional --project proj --zone us-central1 --quiet",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "gcp/vm/idle",
+  "provider": "gcp",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "proj",
+  "region": "us-central1-a",
+  "resource_type": "VirtualMachine",
+  "resource_id": "idle",
+  "resource_name": "idle",
+  "current": "n2-standard-16",
+  "recommended": "n2-standard-8",
+  "utilization": "cpu avg 3.1% / p95 hour 3.1% / busiest hour 3.1% (7d)",
+  "reason": "Average CPU over 7 days is 3.1% and the 95th-percentile hour is 3.1%; after resizing, that hour stays under 60%. Short spikes (busiest sample 93%) are ignored.",
+  "monthly_cost_usd": 567.16912,
+  "monthly_savings_usd": 283.58456,
+  "metrics": {
+   "cpu_avg_pct": 3.125,
+   "cpu_max_hourly_pct": 3.125,
+   "cpu_max_pct": 93,
+   "cpu_p95_hourly_pct": 3.125
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize idle from n2-standard-16 to n2-standard-8 (requires a stop/start)",
+    "command": "gcloud compute instances stop idle --project proj --zone us-central1-a && gcloud compute instances set-machine-type idle --project proj --zone us-central1-a --machine-type n2-standard-8 && gcloud compute instances start idle --project proj --zone us-central1-a"
+   }
+  ]
+ }
+]

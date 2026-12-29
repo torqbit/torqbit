@@ -1,0 +1,6 @@
+{"droplets": [
+ {"id": 1, "name": "idle", "status": "active", "disk": 160, "created_at": "{{daysAgo 90}}", "region": {"slug": "nyc3"}, "size": {"slug": "s-8vcpu-16gb", "memory": 16384, "vcpus": 8, "disk": 320, "price_monthly": 96, "available": true}, "tags": ["team:web"]},
+ {"id": 2, "name": "idle-big-disk", "status": "active", "disk": 320, "created_at": "{{daysAgo 90}}", "region": {"slug": "nyc3"}, "size": {"slug": "s-8vcpu-16gb", "memory": 16384, "vcpus": 8, "disk": 320, "price_monthly": 96, "available": true}},
+ {"id": 3, "name": "busy", "status": "active", "disk": 160, "created_at": "{{daysAgo 90}}", "region": {"slug": "nyc3"}, "size": {"slug": "s-4vcpu-8gb", "memory": 8192, "vcpus": 4, "disk": 160, "price_monthly": 48, "available": true}},
+ {"id": 4, "name": "doks", "status": "active", "disk": 160, "created_at": "{{daysAgo 90}}", "region": {"slug": "nyc3"}, "size": {"slug": "s-4vcpu-8gb", "memory": 8192, "vcpus": 4, "disk": 160, "price_monthly": 48, "available": true}, "tags": ["k8s"]}
+], "links": {}, "meta": {"total": 4}}

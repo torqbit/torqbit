@@ -1,11 +1,29 @@
 Torqbit is running in namespace {{ .Release.Namespace }}.
+{{- if .Values.ui.enabled }}
+
+Web interface:
+{{- if .Values.ingress.enabled }}
+  http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "torqbit.uiName" . }} 8081:{{ .Values.ui.service.port }}
+  Then open http://127.0.0.1:8081
+{{- end }}
+
+Admin password:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "torqbit.adminSecretName" . }} -o go-template='{{ printf "{{index .data %q | base64decode}}" (include "torqbit.adminSecretKey" .) }}'
+{{- if not .Values.persistence.enabled }}
+
+Persistence is off: the findings history, snoozed findings and API tokens are
+lost when the pod is replaced. Set persistence.enabled=true to keep them.
+{{- end }}
+{{- end }}
 
 AI gateway (point your OpenAI / Azure OpenAI SDK base URL here):
   http://{{ include "torqbit.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.gatewayPort }}
 
-Metrics and latest audit:
+{{ if .Values.ui.enabled }}Metrics:{{ else }}Metrics and latest audit:{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "torqbit.fullname" . }} {{ .Values.service.metricsPort }}
-  curl localhost:{{ .Values.service.metricsPort }}/torqbit/v1/audit
+  curl localhost:{{ .Values.service.metricsPort }}/{{ if .Values.ui.enabled }}metrics{{ else }}torqbit/v1/audit{{ end }}
 
 Run a one-off audit with patches:
   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "torqbit.fullname" . }} -- torqbit audit --generate-patches

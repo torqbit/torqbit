@@ -1,0 +1,146 @@
+[
+ {
+  "id": "k8s/node/n3",
+  "provider": "k8s",
+  "category": "node-consolidation",
+  "severity": "",
+  "account": "test-cluster",
+  "region": "us-east-1a",
+  "resource_type": "Node",
+  "resource_id": "n3",
+  "resource_name": "n3",
+  "current": "m6i.2xlarge (7910m cpu, 30310Mi mem)",
+  "recommended": "drain and remove",
+  "utilization": "requests cpu 9% / mem 3%, usage cpu 2% / mem 5%",
+  "reason": "Its pods fit on the remaining nodes while keeping them under 80% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.",
+  "monthly_cost_usd": 274.08328509296877,
+  "monthly_savings_usd": 274.08328509296877,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Cordon and drain the node, then remove it from its node pool",
+    "command": "kubectl cordon n3 && kubectl drain n3 --ignore-daemonsets --delete-emptydir-data --timeout=10m"
+   }
+  ]
+ },
+ {
+  "id": "k8s/shop/deployment/api/app",
+  "provider": "k8s",
+  "category": "pod-rightsizing",
+  "severity": "",
+  "account": "test-cluster",
+  "resource_type": "Deployment",
+  "resource_id": "api",
+  "resource_name": "deployment/api [app]",
+  "namespace": "shop",
+  "current": "cpu 2, mem 4Gi",
+  "recommended": "cpu 375m, mem 1128Mi",
+  "utilization": "cpu 15% / mem 22% peak",
+  "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests. An HPA scales this workload: utilization targets are relative to requests, so lowering requests raises reported utilization and may add replicas; adjust the HPA target with this change.",
+  "monthly_cost_usd": 117.04820000000001,
+  "monthly_savings_usd": 92.92688984375,
+  "metrics": {
+   "peak_cpu_milli": 300,
+   "peak_memory_mib": 900,
+   "replicas": 2,
+   "request_cpu_milli": 2000,
+   "request_mem_mib": 4096
+  },
+  "actions": [
+   {
+    "kind": "k8s-patch",
+    "description": "Lower app requests on deployment/api",
+    "command": "kubectl -n shop set resources deployment/api -c app --requests=cpu=375m,memory=1128Mi",
+    "patch": {
+     "namespace": "shop",
+     "kind": "Deployment",
+     "name": "api",
+     "container": "app",
+     "current_requests": {
+      "cpu_millicores": 2000,
+      "memory_mib": 4096
+     },
+     "recommended_requests": {
+      "cpu_millicores": 375,
+      "memory_mib": 1128
+     }
+    }
+   }
+  ]
+ },
+ {
+  "id": "k8s/shop/deployment/api/envoy",
+  "provider": "k8s",
+  "category": "pod-rightsizing",
+  "severity": "",
+  "account": "test-cluster",
+  "resource_type": "Deployment",
+  "resource_id": "api",
+  "resource_name": "deployment/api [envoy]",
+  "namespace": "shop",
+  "current": "cpu 500m, mem 512Mi",
+  "recommended": "cpu 40m, mem 80Mi",
+  "utilization": "cpu 6% / mem 12% peak",
+  "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests. An HPA scales this workload: utilization targets are relative to requests, so lowering requests raises reported utilization and may add replicas; adjust the HPA target with this change.",
+  "monthly_cost_usd": 26.16904,
+  "monthly_savings_usd": 23.839674787499998,
+  "metrics": {
+   "peak_cpu_milli": 30,
+   "peak_memory_mib": 61,
+   "replicas": 2,
+   "request_cpu_milli": 500,
+   "request_mem_mib": 512
+  },
+  "actions": [
+   {
+    "kind": "k8s-patch",
+    "description": "Lower envoy requests on deployment/api",
+    "command": "kubectl -n shop set resources deployment/api -c envoy --requests=cpu=40m,memory=80Mi",
+    "patch": {
+     "namespace": "shop",
+     "kind": "Deployment",
+     "name": "api",
+     "container": "envoy",
+     "current_requests": {
+      "cpu_millicores": 500,
+      "memory_mib": 512
+     },
+     "recommended_requests": {
+      "cpu_millicores": 40,
+      "memory_mib": 80
+     }
+    }
+   }
+  ]
+ },
+ {
+  "id": "k8s/shop/pod/debug/sh",
+  "provider": "k8s",
+  "category": "pod-rightsizing",
+  "severity": "",
+  "account": "test-cluster",
+  "resource_type": "Pod",
+  "resource_id": "debug",
+  "resource_name": "pod/debug [sh]",
+  "namespace": "shop",
+  "current": "cpu 500m, mem 512Mi",
+  "recommended": "cpu 10m, mem 32Mi",
+  "utilization": "cpu 1% / mem 2% peak",
+  "reason": "Peak usage across 1 replica(s) plus 25% headroom is well below requests.",
+  "monthly_cost_usd": 13.08452,
+  "monthly_savings_usd": 12.7571031375,
+  "metrics": {
+   "peak_cpu_milli": 5,
+   "peak_memory_mib": 10,
+   "replicas": 1,
+   "request_cpu_milli": 500,
+   "request_mem_mib": 512
+  },
+  "actions": [
+   {
+    "kind": "config",
+    "description": "Update the Pod that owns pod debug to request cpu=10m memory=32Mi"
+   }
+  ]
+ }
+]

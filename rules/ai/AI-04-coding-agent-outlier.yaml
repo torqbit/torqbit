@@ -1,0 +1,22 @@
+id: AI-04
+area: ai
+severity: medium
+title: Unusual coding-agent spend
+description: >-
+  One key spends far more on coding agents than the others. An agent may be
+  looping, carrying a very long context or running unattended.
+evaluator: ai-agent-outlier
+trigger:
+  text: >-
+    Coding agents spent at least ${{.min_monthly_spend_usd}} through a LiteLLM key in 30 days, more than {{.times_median}} times the median,
+    when at least {{.min_keys}} keys use coding agents. Agents are recognised by their User-Agent.
+  params:
+    min_monthly_spend_usd: 100
+    times_median: 3
+    min_keys: 5
+savings: None. High spend can be justified, so Torqbit does not count it as waste.
+fixes:
+  budget:
+    action: Ask the owner of {{.name}} about long or unattended agent sessions. To cap the spend at ${{.budget}} for 30 days, use a LiteLLM admin key.
+    command: |-
+      curl -X POST {{quote .url}} -H "Authorization: Bearer $LITELLM_ADMIN_KEY" -H 'Content-Type: application/json' -d {{quote .body}}

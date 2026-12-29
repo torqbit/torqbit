@@ -1,0 +1,88 @@
+# Checks every pull request and every push to main. The build with -tags ee is
+# off for now, see the matrix below.
+#
+# Checkout uses git instead of actions/checkout, which does not handle this
+# repository's SHA-256 object names (see release.yml).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check (${{ matrix.edition }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { edition: open source, tags: "" }
+          # Turn this on again when ee/ gets its first feature:
+          # - { edition: enterprise, tags: ee }
+    env:
+      TAGS: ${{ matrix.tags }}
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git -c http.extraheader="$auth" fetch --quiet origin "$GITHUB_REF" # also a pull request's merge commit
+          git checkout --quiet --detach FETCH_HEAD
+          echo "Checking $(git rev-parse HEAD)"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Vet and check formatting
+        run: |
+          go vet -tags "$TAGS" ./...
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::files need gofmt"; exit 1; }
+
+      - name: Generated code matches api/openapi.yaml
+        if: matrix.tags == ''
+        run: |
+          make generate
+          git diff --exit-code -- internal/api web/src/api
+
+      - name: Open-source code does not import ee/
+        run: go test -tags "$TAGS" -count=1 ./internal/boundary
+
+      - name: Test
+        run: go test -tags "$TAGS" -race -count=1 ./...
+
+      - name: Build and test the web interface
+        run: make test-ui
+
+      - name: Build and run
+        run: |
+          CGO_ENABLED=0 go build -tags "ui,$TAGS" -o "$RUNNER_TEMP/torqbit" ./cmd/torqbit
+          "$RUNNER_TEMP/torqbit" version
+          "$RUNNER_TEMP/torqbit" license status
+          "$RUNNER_TEMP/torqbit" audit --demo > /dev/null
+          scripts/check-ui.sh "$RUNNER_TEMP/torqbit"
+
+      - name: The open-source binary contains no ee/ code
+        if: matrix.tags == ''
+        run: |
+          go list -deps ./cmd/torqbit > deps.txt
+          ! grep -E '^github\.com/torqbit/torqbit/ee(/|$)' deps.txt

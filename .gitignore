@@ -5,6 +5,10 @@ coverage.out
 coverage.html
 *.test
 /torqbit
+/data/
 .env
 patches/
 *.report.md
+
+web/node_modules/
+web/dist/

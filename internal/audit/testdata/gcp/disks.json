@@ -1,0 +1,7 @@
+{"items": {"zones/us-central1-b": {"disks": [
+ {"name": "orphan-ssd", "zone": "https://x/zones/us-central1-b", "type": "https://x/diskTypes/pd-ssd", "sizeGb": "1000", "lastDetachTimestamp": "2026-09-14T10:22:31.000-07:00"},
+ {"name": "never-used", "zone": "https://x/zones/us-central1-b", "type": "https://x/diskTypes/pd-balanced", "sizeGb": "250"},
+ {"name": "attached", "zone": "https://x/zones/us-central1-b", "type": "https://x/diskTypes/pd-balanced", "sizeGb": "250", "users": ["https://x/instances/busy"]}
+]}, "regions/us-central1": {"disks": [
+ {"name": "regional", "region": "https://x/regions/us-central1", "type": "https://x/diskTypes/pd-standard", "sizeGb": "100"}
+]}}}

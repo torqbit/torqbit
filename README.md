@@ -114,8 +114,10 @@ go install github.com/torqbit/torqbit/cmd/torqbit@latest   # needs Go 1.27+
 ```
 
 ```bash
-git clone git@github.com:torqbit/torqbit.git && cd torqbit && make build   # binary in torqbit
+git clone git@github.com:torqbit/torqbit.git && cd torqbit && make build   # binary in ./bin; also needs Node.js 22.18+
 ```
+
+`go install` and a plain `go build` include everything except the [web interface](#web-interface). Release binaries, the container image and `make build` include it.
 
 ### Update and uninstall
 
@@ -206,7 +208,22 @@ kubectl -n torqbit create secret generic torqbit-secrets \
 helm install torqbit deploy/helm/torqbit -n torqbit -f my-values.yaml
 ```
 
-The chart creates a ServiceAccount, a **read-only** ClusterRole (get/list/watch on pods, nodes, workloads, HPAs and `metrics.k8s.io`), a ConfigMap holding `quotas.yaml`, a Deployment running `torqbit serve` as non-root with a read-only root filesystem, and a Service exposing `:8080` (gateway) and `:9090` (metrics). Import [`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) into Grafana.
+The output shows how to open the web interface and read the admin password. To choose the password and keep the findings history when the pod is replaced:
+
+```yaml
+# my-values.yaml
+ui:
+  adminSecret: {name: torqbit-admin-password}   # key "password", at least 12 characters
+persistence:
+  enabled: true
+```
+
+The chart creates a ServiceAccount, a **read-only** ClusterRole (get/list/watch on pods, nodes, workloads, HPAs and `metrics.k8s.io`), a ConfigMap holding `quotas.yaml`, and a Deployment running `torqbit serve` as non-root with a read-only root filesystem. One Service exposes `:8080` (gateway) and `:9090` (metrics), another `:8081` (web interface). An Ingress is available but off. Import [`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) into Grafana.
+
+**Upgrading from chart 0.1.0:**
+- The web interface is now on, so `:9090/torqbit/v1/audit` is off. Set `ui.enabled=false` to go back.
+- More than one replica needs `ui.enabled=false`.
+- With `persistence.enabled=true`, the default size grew from 64Mi to 1Gi. If your storage class cannot expand volumes, set `persistence.size` to the size you have.
 
 ---
 
@@ -523,18 +540,124 @@ Skip any cloud resource with the tag/label `torqbit.io/ignore=true` (AWS) or `to
 
 **About Kubernetes usage data.** `metrics-server` reports usage at one moment. Set `audit.kubernetes.samples` and `sample_interval` to take several samples per audit; `torqbit serve` also keeps a rolling 24-hour peak across audits, so its recommendations improve over a day of running.
 
+### LiteLLM, vLLM, GitHub Actions and Trivy
+
+The [integrations reference](docs/integrations.md) lists the access that every source needs.
+
+These sources are read only when you add them to `quotas.yaml`:
+
+```yaml
+audit:
+  litellm:
+    url: http://litellm:4000
+    api_key: ${LITELLM_API_KEY}   # key of a user with the role proxy_admin_viewer
+  vllm:
+    endpoints: [http://vllm:8000]
+  github:
+    repositories: [acme/shop]
+    token: ${GITHUB_TOKEN}        # fine-grained, read access to Actions
+  trivy:
+    reports: /var/lib/trivy-reports
+```
+
+- **LiteLLM**: keys, budgets, spend and token counts of the last 30 days. Prompts are not read. Coding agents are recognised by the User-Agent tags that LiteLLM records.
+- **vLLM**: the counters on `/metrics`, which start at zero when the server restarts.
+- **GitHub Actions**: completed runs of the last 14 days, at most the newest 300 per repository. Minutes are priced at GitHub's list price for standard runners. Public repositories, self-hosted runners and larger runners count as $0.
+- **Trivy**: the newest JSON report of each artifact (`trivy image --format json`). Torqbit does not run Trivy, keeps only counts and shows them under **Security scans**. No rule uses them yet.
+
+Known limits of the estimates: LiteLLM reports how much of a prompt was cached, not whether prompts repeat. `AI-01` therefore assumes that half of the uncached part repeats and that caching halves its price. Change `repeated_share_pct` and `cached_discount_pct` in the rule if you know better.
+
+### Changing the rules
+
+The [rules reference](docs/rules.md) lists every rule with its parameters.
+
+Each check is a YAML file in [`rules/`](rules), with its thresholds, the savings estimate and the fix commands. To change one, put a file with the same `id` and only the fields you want to change in a directory, and set `server.rules_dir` in `quotas.yaml`:
+
+```yaml
+# my-rules/vm.yaml
+id: CLOUD-01
+trigger:
+  params:
+    avg_cpu_below_pct: 8
+```
+
+```yaml
+# my-rules/ai.yaml
+id: AI-02
+enabled: false
+```
+
+| Rule | Finds |
+|---|---|
+| `CLOUD-01` | Idle virtual machines |
+| `CLOUD-02` | Orphaned storage volumes |
+| `CLOUD-03` | Idle databases |
+| `K8S-01` | Oversized container requests |
+| `K8S-02` | Nodes that can be removed |
+| `AI-01` | Long prompts that do not use a prompt cache (LiteLLM, vLLM) |
+| `AI-02` | Premium models used for short answers |
+| `AI-03` | Shared LiteLLM keys without a budget |
+| `AI-04` | LiteLLM keys with unusually high coding-agent spend |
+| `CI-01` | GitHub Actions jobs that fail and then pass when run again |
+
+Values set under `audit:` in `quotas.yaml` (such as `vm_idle_cpu_percent`) win over these files, and Torqbit logs a warning when they differ. The example `quotas.yaml` sets them, so remove the line there if you want the rule file to decide. Mistakes such as an unknown parameter stop Torqbit at startup. Fix commands are templates: treat the directory as trusted, because people copy those commands into a shell.
+
+### Keeping a history of findings
+
+By default, nothing is stored. With `--data-dir <directory>` (or `TORQBIT_DATA_DIR`, or `server.data_dir`), `audit` and `serve` also record findings in an SQLite database, `torqbit.db`:
+
+- Scanning again updates a finding instead of adding a new one.
+- A finding is resolved when the scan shows the problem is gone. If a scan fails, or covers only some regions, namespaces or providers, the rest is left as it was.
+- Daily metric values are kept for 30 days.
+- The database holds resource names, tags and costs, but no credentials. Only the user running Torqbit can read it. Use a local disk and one Torqbit replica.
+- `--demo` uses a separate file, `torqbit-demo.db`.
+
+[Data directory and sign-in](docs/data-and-auth.md) has the details, including backups.
+
+### Web interface
+
+`torqbit serve` with a data directory also opens a web interface on `127.0.0.1:8081` (`server.listen`):
+
+```bash
+torqbit serve --demo --data-dir ./data   # then open http://127.0.0.1:8081
+```
+
+- **Inbox** lists the findings with their evidence and the command that fixes them. You can copy the fix, snooze a finding for 7 days or mute it. Torqbit never runs a fix.
+- **Resource pages** show virtual machines, storage, databases, Kubernetes, AI models and keys, security scans and GitHub jobs with their cost, usage and findings.
+- **Integrations** shows which sources are connected and the read-only access each one needs. For AWS, Google Cloud and Azure, a form writes the settings and commands for you to copy.
+- **Rules** turns rules on and off, and **API tokens** manages access for scripts.
+
+The interface is part of the binary and loads nothing from other servers. In a container, set `server.listen` to `0.0.0.0:8081` to reach it from outside.
+
+### API
+
+The same address serves the API that the web interface uses, under `/api/v1`. It is described in [`api/openapi.yaml`](api/openapi.yaml).
+
+**Signing in.** There is one admin account. Its password comes from `TORQBIT_ADMIN_PASSWORD` or the file in `TORQBIT_ADMIN_PASSWORD_FILE` (or `server.admin_password_file`), and needs at least 12 characters. If neither is set, Torqbit generates one in `<data directory>/admin-password` and logs only that path. Changing the password signs everyone out. After 10 failed attempts, a client has to wait up to 15 minutes; behind a proxy, all clients count as one.
+
+**Scripts** use an API token, which a signed-in admin creates with `POST /api/v1/tokens`. The token is shown once, can do everything the admin can except manage tokens, and works until it is deleted, even if the password changes:
+
+```bash
+curl -H "Authorization: Bearer $TORQBIT_TOKEN" http://127.0.0.1:8081/api/v1/findings
+```
+
+- Torqbit speaks plain HTTP. To reach the interface or the API from other machines, put a proxy with TLS in front of it and have it set `X-Forwarded-Proto`.
+- While the API is on, `GET :9090/torqbit/v1/audit` is off, because it has no login. `/metrics` and `/healthz` stay.
+- Turning a rule off through the API resolves its findings. The choice is kept in the data directory, wins over rule files and also applies to `torqbit audit` with the same data directory.
+
 ### `torqbit audit` flags
 
 | Flag | Default | |
 |---|---|---|
 | `--demo` | false | Use the built-in multi-cloud dataset |
-| `--providers` | auto-detect | `k8s,aws,gcp,azure,do`. Explicit providers are scanned even when no credentials are detected (e.g. EC2 instance profiles, Azure managed identity) |
+| `--providers` | auto-detect | `k8s,aws,gcp,azure,do,litellm,vllm,github,trivy`. Explicit providers are scanned even when no credentials are detected (e.g. EC2 instance profiles, Azure managed identity) |
 | `--output` | `table` | `table`, `json` or `markdown` |
 | `--generate-patches` | false | Unified YAML diffs per workload and a `remediation.sh` with every CLI command |
 | `--patch-dir` | | Also write the patches to disk |
 | `--namespaces` | all | Limit Kubernetes namespaces |
 | `--kubeconfig` | in-cluster, then `$KUBECONFIG` | |
-| `--min-savings` | 1 | Hide findings below this USD/month |
+| `--min-savings` | 1 | Hide findings below this USD/month. Findings of AI-01, AI-03, AI-04 and CI-01 are always shown, because some are risks without a saving |
+| `--data-dir` | off | Also store findings in this directory (see [Keeping a history of findings](#keeping-a-history-of-findings)) |
 | `--fail-above` | 0 (off) | Exit with code 3 when total savings exceed this, for CI gates |
 | `--timeout` | 5m | Per-provider timeout |
 
@@ -581,7 +704,7 @@ See [`quotas.yaml`](quotas.yaml) for every option, documented.
 
 ## Metrics
 
-`GET :9090/metrics` (Prometheus) and `GET :9090/torqbit/v1/audit` (latest audit as JSON).
+`GET :9090/metrics` (Prometheus) and `GET :9090/torqbit/v1/audit` (latest audit as JSON; off when the [API](#api) is on).
 
 | Metric | Labels |
 |---|---|
@@ -596,6 +719,10 @@ See [`quotas.yaml`](quotas.yaml) for every option, documented.
 | `torqbit_audit_monthly_waste_usd` | provider, category |
 | `torqbit_audit_findings` | provider, category, severity |
 | `torqbit_audit_total_monthly_waste_usd`, `_last_run_timestamp_seconds`, `_provider_up` | |
+| `torqbit_findings_open` | rule, severity |
+| `torqbit_estimated_savings_monthly` | |
+
+The last two count what still needs attention: with a data directory, snoozed and muted findings are left out at once. The `torqbit_audit_*` metrics describe the last scan and always include them. A rule without open findings has no `torqbit_findings_open` series.
 
 Model labels are capped at 200 distinct values (`other` beyond that), because callers choose the model string.
 
@@ -605,6 +732,7 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
 
 - **Nothing leaves the cluster by default.** Torqbit Cloud shipping is off unless both `TORQBIT_CLOUD_URL` and `TORQBIT_CLOUD_TOKEN` are set.
 - **When shipping is on**, the payload contains only aggregated counters per window (requests, token totals, USD, throttles, fallbacks, cache hits per team and model) and audit **totals** by provider and category. Never prompts, completions, API keys, resource IDs, names or namespaces. Team names are HMAC-SHA256 hashed; set `TORQBIT_ANON_SALT` to a secret Torqbit Cloud never sees to make the hashes irreversible even for us. HTTPS is required.
+- **The web interface needs a sign-in** and has no anonymous mode. Findings stay in your [data directory](docs/data-and-auth.md), which never holds credentials.
 - **Logs** contain team, model, status, token counts, cost and latency. Never message content.
 - **Read-only credentials are enough:**
   - Kubernetes: the chart's ClusterRole (no write verbs).
@@ -612,6 +740,7 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
   - GCP: `roles/compute.viewer`, `roles/cloudsql.viewer`, `roles/monitoring.viewer`. Use Workload Identity on GKE.
   - Azure: the built-in **Reader** role on each subscription (see [Azure (auditor)](#azure-auditor)). Use Workload Identity on AKS.
   - DigitalOcean: a read-only API token in `DIGITALOCEAN_TOKEN`. Database utilization is read from each cluster's metrics endpoint, which must be reachable from Torqbit.
+  - LiteLLM: a key of a user with the role `proxy_admin_viewer`. GitHub: a fine-grained token with read access to Actions. vLLM and Trivy reports need no credentials.
 
 ---
 
@@ -622,6 +751,8 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
 | K8s + AWS + GCP + Azure + DigitalOcean waste audit | ✅ | ✅ |
 | YAML patches and CLI remediation scripts | ✅ | ✅ |
 | AI gateway: TPM / TPH / monthly budgets, fallback, cache | ✅ | ✅ |
+| LiteLLM, vLLM, GitHub Actions and Trivy as sources | ✅ | ✅ |
+| Web interface and API with one admin account, 30 days of history | ✅ | ✅ |
 | Prometheus metrics and Grafana dashboard | ✅ | ✅ |
 | Runs fully air-gapped | ✅ | agent ✅, dashboard needs outbound HTTPS |
 | Multi-cluster and multi-account rollup | — | ✅ |
@@ -639,26 +770,40 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
 ```text
 cmd/torqbit/main.go          CLI: audit, proxy, serve, version
 internal/config              quotas.yaml loader: ${ENV} expansion, TORQBIT_* overrides, strict validation
-internal/audit               Scanner interface, concurrent runner, K8s/AWS/GCP/DO/AI scanners,
+rules                        audit rules as YAML: thresholds, savings estimate, fix templates
+internal/rules               rule loader, user rules directory
+internal/audit               collectors for clouds, K8s, AI, GitHub and Trivy, rules engine, concurrent runner,
                              demo dataset, table/markdown/JSON renderers, unified-diff patch generator
+internal/store               SQLite findings history (only with a data directory)
+api                          OpenAPI specification
+internal/api                 API server (types and routes generated by make generate), serves web/
+web                          web interface (React), embedded with -tags ui
+internal/auth                admin login, sessions and API tokens
+internal/ext                 extension points with open-source defaults
+internal/license             offline verification of enterprise licenses
+ee                           reserved for enterprise code, own license, only built with -tags ee
 internal/gateway             reverse proxy, SSE token counter, sliding-window limiter, SHA-256 cache
 internal/pricing             LLM price table with longest-prefix model matching
 internal/telemetry           Prometheus collectors, batched gzip uploader to Torqbit Cloud
-deploy/helm/torqbit          Helm chart
+deploy/helm/torqbit          Helm chart, tested by deploy/helm/chart_test.go
 deploy/grafana-dashboard.json
+docs                         rules, integrations, data directory and sign-in
 ```
 
-Every scanner implements:
+Every collector implements:
 
 ```go
-type Scanner interface {
+type Collector interface {
     Name() Provider
-    Detect() (ok bool, reason string)          // cheap credential check, no network
-    Scan(ctx context.Context) ([]WasteFinding, error)
+    Detect() (ok bool, reason string)                  // cheap credential check, no network
+    Discover(ctx context.Context) (*Inventory, error)  // list resources
+    Metrics(ctx context.Context, rs []*Resource) error // measure them
 }
 ```
 
-`audit.Run` runs scanners concurrently, isolates failures and panics, keeps partial results and reports a status per provider.
+Collectors only read. The engine then evaluates the rules. `audit.Run` runs providers concurrently, isolates failures and panics, keeps partial results and reports a status per provider.
+
+Collectors are tested against fixtures in `internal/audit/testdata`. `go test ./internal/audit ./cmd/torqbit -update` rewrites the expected output; review that diff, because it is what users will see.
 
 ## Development
 
@@ -667,13 +812,34 @@ make test         # go test -race ./...
 make lint         # golangci-lint if present, otherwise go vet + gofmt check
 make demo         # audit --demo --generate-patches
 make build        # static binary for this machine in ./bin (CGO_ENABLED=0)
+make ui           # only the web interface, into ./web/dist
+make test-ui      # its tests
 make dist         # macOS, Linux and Windows archives + checksums in ./dist
 make site         # the get.torqbit.com files in ./_site
 make docker-build # distroless/static image
-make helm-lint
+make docker-check # build it and run it as the Helm chart would
+make helm-lint    # lint and test the Helm chart; needs helm, but no cluster
 ```
 
-Requires Go 1.27+ (the current Kubernetes client libraries require it).
+Requires Go 1.27+ (the current Kubernetes client libraries require it). The web interface also requires Node.js 22.18+; running Torqbit does not.
+
+To work on the web interface, start the server with demo data from the repository root:
+
+```bash
+go run ./cmd/torqbit serve --demo --data-dir ./data --config /dev/null
+```
+
+`--config /dev/null` skips the sample `quotas.yaml`, which needs a key for each team. Then start the interface in a second terminal and open the address it prints:
+
+```bash
+cd web
+npm ci --include=dev   # the first time
+npm run dev
+```
+
+The interface uses Tailwind CSS and shadcn components in the style of Clerk's Mosaic theme: the tokens are in `web/src/styles.css`, the components in `web/src/components/ui`.
+
+It reloads on changes and passes API requests to port 8081. The admin password is in `data/admin-password`, unless you set `TORQBIT_ADMIN_PASSWORD`.
 
 ### Publishing a release
 
@@ -689,14 +855,19 @@ git push origin v1.2.0
 
 2. Or, on GitHub, open **Actions → Release → Run workflow**. Pick the branch, enter the version (`v1.2.0`), and optionally a commit and the pre-release box. The workflow creates the tag for you.
 
-The workflow runs four jobs, and nothing is published unless the first three pass:
+The workflow runs these jobs, and nothing is published unless all the others pass:
 
 | Job | What it does |
 |---|---|
 | Test | checks the version format (`v1.2.0`, or `v1.2.0-rc.1` for a pre-release), then runs `go vet`, the gofmt check and `go test -race` |
 | Build | runs `scripts/build.sh` to cross-compile six static binaries (macOS, Linux and Windows, each amd64 and arm64), archive them with `README.md` and `quotas.yaml`, and write `torqbit_<version>_checksums.txt` |
 | Smoke test | on real Linux, macOS (Apple Silicon) and Windows runners, installs its own build through `install.sh` (piped into `sh`) or `install.ps1` (Windows PowerShell 5.1), then runs `torqbit version` and the demo audit. The Linux ARM64 runner is used only when the repository is public, because GitHub provides it free only for public repositories. |
-| Publish | creates the GitHub release with all seven files, install instructions and auto-generated release notes. Versions containing `-` (such as `v1.2.0-rc.1`) are marked as pre-releases. |
+| Container image | builds the image for amd64 and arm64 and runs the amd64 one with the restrictions of the Helm chart (`scripts/check-image.sh`) |
+| Publish | pushes that image to `ghcr.io/torqbit/torqbit:1.2.0` (without the `v`), then creates the GitHub release with all seven files, install instructions and auto-generated release notes. `latest` follows the release that GitHub marks as latest. Versions containing `-` (such as `v1.2.0-rc.1`) are marked as pre-releases. |
+
+**Helm chart:** it installs the image of its `appVersion`. Set that in `deploy/helm/torqbit/Chart.yaml` before you release; the workflow warns if it differs.
+
+**After the first release**, make the image public once, or clusters need a pull secret: open the package on GitHub, then **Package settings → Change visibility**.
 
 Re-running a version that is already released fails on purpose. Delete the release first (`gh release delete v1.2.0 --cleanup-tag`), or use a new version.
 
@@ -707,6 +878,7 @@ To build or release from your own machine instead:
 ```bash
 make dist                       # build the archives into ./dist only
 make release VERSION=v1.2.0     # build and publish with the GitHub CLI (gh auth login first); needs a clean working tree
+make docker-push VERSION=v1.2.0 # build and push the container image (docker login ghcr.io first)
 ```
 
 `TARGETS="linux/amd64 darwin/arm64" scripts/build.sh v1.2.0` limits the platforms.
@@ -743,6 +915,10 @@ curl -fsSL https://get.torqbit.com | sh -s -- --help
 
 ## Known limitations
 
+- The web interface has one admin account and runs in one replica. It speaks plain HTTP, so put a TLS proxy in front of it.
+- GitHub Actions: at most the newest 300 runs per repository, list prices for standard runners only.
+- `AI-01` cannot tell whether prompts really repeat; its saving is an assumption. Trivy reports are shown, but no rule uses them yet.
+
 - Azure credential auto-detection does not probe managed identity; on Azure VMs pass `--providers azure`. Azure SQL Database is audited only for provisioned vCore databases.
 
 - Built-in cloud prices are on-demand list prices for one region per cloud; reserved, spot and negotiated discounts are not detected.
@@ -752,4 +928,6 @@ curl -fsSL https://get.torqbit.com | sh -s -- --help
 
 ## License
 
-Apache License 2.0.
+Apache License 2.0, see [LICENSE](LICENSE). It does not cover an `ee/` directory at the root of the repository, which has its own terms.
+
+There are no enterprise features yet, and everything in this README works without a license. `torqbit license status` shows the state of an enterprise license if `TORQBIT_LICENSE_FILE` or `server.license_file` names one. Licenses are checked offline.

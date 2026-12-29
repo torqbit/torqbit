@@ -3,6 +3,7 @@
 //	torqbit audit   one-shot read-only infrastructure waste audit
 //	torqbit proxy   AI token gateway with quotas, fallback and caching
 //	torqbit serve   gateway + periodic audits + Prometheus metrics
+//	torqbit license show the enterprise license
 //	torqbit version print version information
 package main
 
@@ -13,22 +14,32 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/torqbit/torqbit/internal/api"
 	"github.com/torqbit/torqbit/internal/audit"
+	"github.com/torqbit/torqbit/internal/auth"
 	"github.com/torqbit/torqbit/internal/config"
+	"github.com/torqbit/torqbit/internal/ext"
 	"github.com/torqbit/torqbit/internal/gateway"
+	"github.com/torqbit/torqbit/internal/license"
 	"github.com/torqbit/torqbit/internal/pricing"
+	"github.com/torqbit/torqbit/internal/rules"
+	"github.com/torqbit/torqbit/internal/store"
 	"github.com/torqbit/torqbit/internal/telemetry"
+	builtinrules "github.com/torqbit/torqbit/rules"
+	"github.com/torqbit/torqbit/web"
 )
 
 // Set via -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
@@ -50,6 +61,7 @@ Commands:
   audit     Find idle and over-provisioned resources (read-only)
   proxy     Run the AI token gateway (OpenAI / Azure OpenAI / Gemini compatible)
   serve     Run the gateway, periodic audits and /metrics together
+  license   Show the enterprise license status
   version   Print version information
 
 Run 'torqbit <command> -h' for command flags.
@@ -75,6 +87,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdProxy(ctx, args[1:], stderr)
 	case "serve":
 		err = cmdServe(ctx, args[1:], stderr)
+	case "license":
+		return cmdLicense(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "torqbit %s (commit %s, built %s)\n", version, commit, date)
 		return 0
@@ -155,7 +169,7 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var c common
 	c.register(fs, "warn")
 	demo := fs.Bool("demo", false, "use a realistic built-in dataset instead of live APIs")
-	providers := fs.String("providers", "", "comma-separated providers: k8s,aws,gcp,azure,do (default: auto-detect credentials)")
+	providers := fs.String("providers", "", "comma-separated providers: k8s,aws,gcp,azure,do,litellm,vllm,github,trivy (default: auto-detect credentials)")
 	output := fs.String("output", "table", "output format: table, json or markdown")
 	patches := fs.Bool("generate-patches", false, "include unified YAML diffs for Kubernetes and CLI commands for clouds")
 	patchDir := fs.String("patch-dir", "", "also write patches and remediation.sh into this directory")
@@ -163,6 +177,7 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	kubeconfig := fs.String("kubeconfig", "", "path to kubeconfig (default in-cluster, then $KUBECONFIG / ~/.kube/config)")
 	minSavings := fs.Float64("min-savings", -1, "hide findings saving less than this many USD/month (default from config)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-provider scan timeout")
+	dataDir := fs.String("data-dir", "", "also store findings in this directory (default $TORQBIT_DATA_DIR or server.data_dir; empty = do not store)")
 	failAbove := fs.Float64("fail-above", 0, "exit with code 3 if total monthly savings exceed this USD amount (for CI)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: torqbit audit [flags]\n\nRead-only scan for idle and over-provisioned resources.\n\nFlags:")
@@ -188,19 +203,35 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if *minSavings >= 0 {
 		cfg.Audit.MinMonthlySavingsUSD = *minSavings
 	}
-	k8sPrice := audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}
+	if *dataDir != "" {
+		cfg.Server.DataDir = *dataDir
+	}
+	engine, err := newEngine(cfg, *demo, log)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	// Open the store first, so a bad directory fails before a long scan.
+	db, err := openStore(ctx, cfg, *demo, engine)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	if db != nil {
+		defer db.Close()
+	}
 
 	var scanners []audit.Scanner
 	explicit := false
 	if *demo {
-		scanners = audit.DemoScanners(k8sPrice)
+		scanners = demoScanners(engine)
 	} else {
 		list := splitList(*providers)
 		if len(list) == 0 {
 			list = cfg.Audit.Providers
 		}
 		explicit = len(list) > 0
-		scanners, err = buildScanners(cfg, list, nil, log)
+		scanners, err = buildScanners(cfg, list, nil, engine, log)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 2
@@ -223,6 +254,12 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		fmt.Fprintf(stderr, "wrote %d patch file(s) to %s\n", len(files), *patchDir)
 	}
+	if db != nil {
+		if err := db.Record(ctx, sum); err != nil {
+			fmt.Fprintln(stderr, "error storing findings:", err)
+			return 1
+		}
+	}
 	if *failAbove > 0 && sum.TotalMonthlySavingsUSD > *failAbove {
 		fmt.Fprintf(stderr, "potential savings $%.2f/month exceed --fail-above $%.2f\n", sum.TotalMonthlySavingsUSD, *failAbove)
 		return exitSavingsAboveThreshold
@@ -230,18 +267,76 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
+// newEngine loads the rules and applies the thresholds from quotas.yaml. The
+// demo dataset ignores those thresholds, so its output does not depend on
+// them; a rules directory applies to both.
+func newEngine(cfg *config.Config, demo bool, log *slog.Logger) (*audit.Engine, error) {
+	var user iofs.FS
+	if d := cfg.Server.RulesDir; d != "" {
+		user = os.DirFS(d)
+	}
+	set, err := rules.Load(builtinrules.FS, user)
+	if err != nil {
+		return nil, err
+	}
+	opts := audit.EngineOptions{Rules: set, ModelPrices: pricing.NewTable(cfg.ModelPricing), Logger: log,
+		K8sPricing: audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}}
+	if demo {
+		opts.ModelPrices = nil
+	} else {
+		opts.LookbackDays = max(cfg.Audit.LookbackDays, 1)
+		if err := audit.ApplyConfig(set, cfg.Audit, log); err != nil {
+			return nil, err
+		}
+	}
+	return audit.NewEngine(opts)
+}
+
+// openStore opens the findings database, or returns nil when no data
+// directory is configured.
+func openStore(ctx context.Context, cfg *config.Config, demo bool, engine *audit.Engine) (*store.Store, error) {
+	if cfg.Server.DataDir == "" {
+		return nil, nil
+	}
+	db, err := store.Open(ctx, cfg.Server.DataDir, demo)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(db.SyncRules(ctx, engine.Rules()), db.ApplyRuleSwitches(ctx, engine.Rules())); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func demoScanners(engine *audit.Engine) []audit.Scanner {
+	var out []audit.Scanner
+	for _, c := range audit.DemoCollectors() {
+		out = append(out, audit.NewScanner(c, engine))
+	}
+	return out
+}
+
 // buildScanners maps provider names to scanners. An empty list means every
 // provider, each gated by credential auto-detection.
-func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, log *slog.Logger) ([]audit.Scanner, error) {
-	k8sPrice := audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}
+func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, engine *audit.Engine, log *slog.Logger) ([]audit.Scanner, error) {
 	all := len(names) == 0
 	if all {
 		names = []string{"k8s", "aws", "gcp", "azure", "do"}
+		// Reports list these only once they are configured.
+		for n, on := range map[string]bool{"litellm": cfg.Audit.LiteLLM.URL != "", "vllm": len(cfg.Audit.VLLM.Endpoints) > 0,
+			"github": len(cfg.Audit.GitHub.Repositories) > 0, "trivy": cfg.Audit.Trivy.Reports != ""} {
+			if on {
+				names = append(names, n)
+			}
+		}
+		slices.Sort(names[5:])
 		if ai != nil {
 			names = append(names, "ai")
 		}
 	}
 	var out []audit.Scanner
+	add := func(c audit.Collector) { out = append(out, audit.NewScanner(c, engine)) }
 	seen := map[string]bool{}
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
@@ -257,19 +352,27 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, l
 		seen[n] = true
 		switch n {
 		case "k8s":
-			out = append(out, audit.NewK8sScanner(cfg.Audit.Kubernetes, k8sPrice, log))
+			add(audit.NewK8sScanner(cfg.Audit.Kubernetes, log))
 		case "aws":
-			out = append(out, audit.NewAWSScanner(cfg.Audit, log))
+			add(audit.NewAWSScanner(cfg.Audit, log))
 		case "gcp":
-			out = append(out, audit.NewGCPScanner(cfg.Audit, log))
+			add(audit.NewGCPScanner(cfg.Audit, log))
 		case "azure":
-			out = append(out, audit.NewAzureScanner(cfg.Audit, log))
+			add(audit.NewAzureScanner(cfg.Audit, log))
 		case "do":
-			out = append(out, audit.NewDOScanner(cfg.Audit, log))
+			add(audit.NewDOScanner(cfg.Audit, log))
+		case "litellm":
+			add(audit.NewLiteLLMCollector(cfg.Audit, log))
+		case "vllm":
+			add(audit.NewVLLMCollector(cfg.Audit))
+		case "github":
+			add(audit.NewGitHubCollector(cfg.Audit, log))
+		case "trivy":
+			add(audit.NewTrivyCollector(cfg.Audit))
 		case "ai":
-			out = append(out, audit.NewAIScanner(ai, pricing.NewTable(cfg.ModelPricing)))
+			add(audit.NewAICollector(ai))
 		default:
-			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do)", n)
+			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do, litellm, vllm, github, trivy)", n)
 		}
 	}
 	return out, nil
@@ -287,6 +390,10 @@ type agent struct {
 	metrics *telemetry.Metrics
 	shipper *telemetry.Shipper
 	demo    bool
+	engine  *audit.Engine
+	license *license.Manager // nil for proxy
+	api     http.Handler     // nil without a data directory
+	store   *store.Store     // nil without a data directory
 }
 
 func setup(c common) (*agent, error) {
@@ -364,6 +471,7 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	interval := fs.Duration("audit-interval", 0, "time between audits (default from config, 6h)")
 	providers := fs.String("providers", "", "comma-separated providers to audit (default auto-detect)")
 	demo := fs.Bool("demo", false, "audit the built-in demo dataset (for trying dashboards)")
+	dataDir := fs.String("data-dir", "", "store findings in this directory (default $TORQBIT_DATA_DIR or server.data_dir; empty = do not store)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -384,6 +492,36 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 		rt.cfg.Audit.Providers = splitList(*providers)
 	}
 	rt.demo = *demo
+	if *dataDir != "" {
+		rt.cfg.Server.DataDir = *dataDir
+	}
+	if rt.engine, err = newEngine(rt.cfg, rt.demo, rt.log); err != nil {
+		return err
+	}
+	if rt.store, err = openStore(ctx, rt.cfg, rt.demo, rt.engine); err != nil {
+		return err
+	}
+	if rt.store != nil {
+		defer rt.store.Close()
+		signIn, err := auth.New(ctx, rt.store, auth.Options{Password: os.Getenv("TORQBIT_ADMIN_PASSWORD"), PasswordFile: rt.cfg.Server.AdminPasswordFile,
+			DataDir: rt.cfg.Server.DataDir, Logger: rt.log})
+		if err != nil {
+			return err
+		}
+		rt.api = api.NewHandler(api.Options{Store: rt.store, Auth: signIn, Rules: rt.engine.Rules(), LookbackDays: rt.engine.LookbackDays(),
+			Extensions: ext.Defaults(), Version: version, Commit: commit, Demo: rt.demo, UI: web.Files(), Logger: rt.log})
+	}
+	if rt.store != nil {
+		rt.metrics.CountFindingsFrom(func(ctx context.Context) ([]telemetry.OpenFindings, error) {
+			counts, err := rt.store.OpenCounts(ctx)
+			var out []telemetry.OpenFindings
+			for _, c := range counts {
+				out = append(out, telemetry.OpenFindings{Rule: c.Rule, Severity: c.Severity, Count: c.Count, SavingsUSD: c.SavingMonth})
+			}
+			return out, err
+		})
+	}
+	rt.license = license.Open(rt.cfg.Server.LicenseFile, rt.log)
 	return rt.serve(ctx, true)
 }
 
@@ -398,10 +536,21 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 	mux.Handle("GET /metrics", rt.metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	var latest auditHolder
-	mux.HandleFunc("GET /torqbit/v1/audit", latest.serveHTTP)
+	servers := []*http.Server{gwSrv}
+	if rt.api == nil {
+		mux.HandleFunc("GET /torqbit/v1/audit", latest.serveHTTP)
+	} else {
+		// The API replaces this route, which has no login.
+		servers = append(servers, &http.Server{Addr: rt.cfg.Server.Listen, Handler: rt.api, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute})
+		rt.log.Info("API enabled; /torqbit/v1/audit on the metrics port is off", "listen", rt.cfg.Server.Listen)
+		if !isLoopback(rt.cfg.Server.Listen) {
+			rt.log.Warn("the API listens on the network without TLS; put a TLS proxy in front of it", "listen", rt.cfg.Server.Listen)
+		}
+	}
 	metricsSrv := &http.Server{Addr: rt.cfg.Telemetry.MetricsListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
-	for _, s := range []*http.Server{gwSrv, metricsSrv} {
+	servers = append(servers, metricsSrv)
+	for _, s := range servers {
 		ln, err := net.Listen("tcp", s.Addr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", s.Addr, err)
@@ -425,6 +574,10 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.persistLoop(ctx) }()
 	}
+	if rt.license != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); rt.license.Run(ctx) }()
+	}
 	if withAudit {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.auditLoop(ctx, &latest) }()
@@ -439,12 +592,22 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 	cancel()
 	sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer scancel()
-	for _, s := range []*http.Server{gwSrv, metricsSrv} {
+	for _, s := range servers {
 		_ = s.Shutdown(sctx)
 	}
 	wg.Wait()
 	rt.saveState()
 	return runErr
+}
+
+// isLoopback reports whether an address is only reachable from this machine.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
@@ -459,14 +622,19 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 	var scanners []audit.Scanner
 	explicit := len(rt.cfg.Audit.Providers) > 0
 	if rt.demo {
-		scanners = audit.DemoScanners(audit.K8sPricing{VCPUHourUSD: rt.cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: rt.cfg.Audit.Pricing.GiBRAMHourUSD})
+		scanners = demoScanners(rt.engine)
+		if rt.api != nil { // the command-line demo report stays as it is
+			for _, c := range audit.DemoSourceCollectors() {
+				scanners = append(scanners, audit.NewScanner(c, rt.engine))
+			}
+		}
 	} else {
 		names := rt.cfg.Audit.Providers
 		if explicit {
 			names = append(append([]string{}, names...), "ai")
 		}
 		var err error
-		if scanners, err = buildScanners(rt.cfg, names, aiSource, rt.log); err != nil {
+		if scanners, err = buildScanners(rt.cfg, names, aiSource, rt.engine, rt.log); err != nil {
 			rt.log.Error("audit disabled", "err", err)
 			return
 		}
@@ -476,6 +644,11 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 		interval = 6 * time.Hour
 	}
 	for {
+		if rt.store != nil {
+			if err := rt.store.ApplyRuleSwitches(ctx, rt.engine.Rules()); err != nil {
+				rt.log.Error("cannot read which rules are on", "err", err)
+			}
+		}
 		sum := audit.Run(ctx, scanners, audit.RunOptions{Explicit: explicit, MinMonthlySavingsUSD: rt.cfg.Audit.MinMonthlySavingsUSD, PerProviderTimeout: 10 * time.Minute, Logger: rt.log})
 		if ctx.Err() != nil {
 			return
@@ -484,6 +657,11 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 		rt.metrics.ObserveAudit(sum)
 		if rt.shipper != nil {
 			rt.shipper.ObserveAudit(sum)
+		}
+		if rt.store != nil {
+			if err := rt.store.Record(ctx, sum); err != nil {
+				rt.log.Error("cannot store findings", "err", err)
+			}
 		}
 		latest.set(sum)
 		rt.log.Info("audit complete", "findings", len(sum.Findings), "monthly_savings_usd", sum.TotalMonthlySavingsUSD, "next", interval)

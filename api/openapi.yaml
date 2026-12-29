@@ -1,0 +1,474 @@
+openapi: 3.0.3
+info:
+  title: Torqbit API
+  version: "1"
+  description: |
+    Findings, resources, sources and rules of one Torqbit server.
+
+    Sign in with `POST /session`, which sets a session cookie. Requests that
+    change something must then send the `csrf_token` of the session in the
+    `X-CSRF-Token` header. Scripts use an API token instead, as
+    `Authorization: Bearer <token>`, and need no CSRF header.
+  license: { name: Apache-2.0, url: https://www.apache.org/licenses/LICENSE-2.0 }
+servers:
+  - url: /api/v1
+security:
+  - session: []
+  - token: []
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Whether the server is up. The only read that needs no sign-in.
+      security: []
+      responses:
+        "200":
+          description: The server is up.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } }
+
+  /version:
+    get:
+      operationId: getVersion
+      responses:
+        "200":
+          description: What is running.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Version" } } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /session:
+    get:
+      operationId: getSession
+      summary: The signed-in user. Fails with 401 when not signed in.
+      responses:
+        "200":
+          description: Signed in.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createSession
+      summary: Sign in with the admin password.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Login" } } }
+      responses:
+        "200":
+          description: Signed in. Sets the session cookie.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429":
+          description: Too many failed attempts. See the Retry-After header.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    delete:
+      operationId: deleteSession
+      summary: Sign out.
+      responses:
+        "204": { description: Signed out. }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /findings:
+    get:
+      operationId: listFindings
+      summary: Findings, largest estimated saving first.
+      parameters:
+        - name: status
+          in: query
+          description: Default is open.
+          schema: { $ref: "#/components/schemas/FindingStatus" }
+        - name: area
+          in: query
+          description: Area of the rule, for example cloud, k8s or ai.
+          schema: { type: string }
+        - name: severity
+          in: query
+          schema: { $ref: "#/components/schemas/Severity" }
+        - name: rule
+          in: query
+          description: Rule id.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: One page of findings.
+          content: { application/json: { schema: { $ref: "#/components/schemas/FindingList" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /findings/{id}:
+    parameters: [{ $ref: "#/components/parameters/FindingId" }]
+    get:
+      operationId: getFinding
+      responses:
+        "200":
+          description: The finding with its evidence.
+          content: { application/json: { schema: { $ref: "#/components/schemas/FindingDetail" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /findings/{id}/snooze:
+    parameters: [{ $ref: "#/components/parameters/FindingId" }]
+    post:
+      operationId: snoozeFinding
+      summary: Hide a finding for some days.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Snooze" } } }
+      responses:
+        "200":
+          description: The updated finding.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Finding" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /findings/{id}/mute:
+    parameters: [{ $ref: "#/components/parameters/FindingId" }]
+    post:
+      operationId: muteFinding
+      summary: Hide a finding until it is reopened.
+      responses:
+        "200":
+          description: The updated finding.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Finding" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /findings/{id}/reopen:
+    parameters: [{ $ref: "#/components/parameters/FindingId" }]
+    post:
+      operationId: reopenFinding
+      summary: Undo a snooze or mute.
+      responses:
+        "200":
+          description: The updated finding.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Finding" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /resources:
+    get:
+      operationId: listResources
+      summary: Resources seen by the latest scan, most expensive first.
+      parameters:
+        - name: kind
+          in: query
+          schema: { $ref: "#/components/schemas/ResourceKind" }
+        - name: source
+          in: query
+          description: Source id.
+          schema: { type: string }
+        - name: flagged
+          in: query
+          description: Only resources with open findings.
+          schema: { type: boolean }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: One page of resources.
+          content: { application/json: { schema: { $ref: "#/components/schemas/ResourceList" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /sources:
+    get:
+      operationId: listSources
+      summary: Providers and the health of their latest scan.
+      responses:
+        "200":
+          description: All sources.
+          content: { application/json: { schema: { $ref: "#/components/schemas/SourceList" } } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /rules:
+    get:
+      operationId: listRules
+      responses:
+        "200":
+          description: All rules.
+          content: { application/json: { schema: { $ref: "#/components/schemas/RuleList" } } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /rules/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      operationId: updateRule
+      summary: Turn a rule on or off.
+      description: >-
+        Turning a rule off resolves its open findings at once. Turning it on
+        takes effect with the next scan. The choice is kept across restarts
+        and wins over rule files.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/RuleUpdate" } } }
+      responses:
+        "200":
+          description: The updated rule.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Rule" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tokens:
+    get:
+      operationId: listTokens
+      summary: API tokens, without their secret part. Needs a session.
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: All tokens.
+          content: { application/json: { schema: { $ref: "#/components/schemas/TokenList" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createToken
+      summary: Create an API token. Needs a session, so a token cannot create others.
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/TokenCreate" } } }
+      responses:
+        "201":
+          description: The token. Its secret is shown only this once.
+          content: { application/json: { schema: { $ref: "#/components/schemas/TokenCreated" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /tokens/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64 }
+    delete:
+      operationId: deleteToken
+      summary: Revoke an API token. Needs a session.
+      security: [{ session: [] }]
+      responses:
+        "204": { description: Revoked. }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: torqbit_session }
+    token: { type: http, scheme: bearer }
+
+  parameters:
+    FindingId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  responses:
+    Error:
+      description: The request failed.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+    Version:
+      type: object
+      required: [version, commit, demo]
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        demo: { type: boolean, description: The server shows built-in demo data. }
+    Login:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string }
+    Session:
+      type: object
+      required: [user]
+      properties:
+        user: { type: string }
+        csrf_token: { type: string, description: Send as X-CSRF-Token. Absent when using an API token. }
+        expires_at: { type: string, format: date-time }
+    FindingStatus: { type: string, enum: [open, snoozed, muted, resolved] }
+    Severity: { type: string, enum: [low, medium, high] }
+    ResourceKind: { type: string, enum: [vm, volume, database, container, node, ai-usage, ai-model, ai-key, ci-job, security-scan] }
+    ResourceRef:
+      type: object
+      required: [id, kind, type, external_id, name, source, account, region, namespace, owner, team]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/ResourceKind" }
+        type: { type: string }
+        external_id: { type: string }
+        name: { type: string }
+        source: { type: string }
+        account: { type: string }
+        region: { type: string }
+        namespace: { type: string }
+        owner: { type: string }
+        team: { type: string }
+    Finding:
+      type: object
+      required: [id, rule_id, area, status, severity, title, why, fix, fix_destructive, est_saving_month, first_seen, last_seen, resource]
+      properties:
+        id: { type: integer, format: int64 }
+        rule_id: { type: string }
+        area: { type: string }
+        status: { $ref: "#/components/schemas/FindingStatus" }
+        severity: { $ref: "#/components/schemas/Severity" }
+        title: { type: string }
+        why: { type: string }
+        fix: { type: string, description: Text to copy. Torqbit never runs it. }
+        fix_destructive: { type: boolean, description: The fix deletes something. }
+        est_saving_month: { type: number, format: double, description: USD per month. }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        snoozed_until: { type: string, format: date-time }
+        resource: { $ref: "#/components/schemas/ResourceRef" }
+    Evidence:
+      type: object
+      required: [key, value, observed_at]
+      properties:
+        key: { type: string }
+        value: { type: string }
+        observed_at: { type: string, format: date-time }
+    FindingDetail:
+      type: object
+      required: [finding, evidence]
+      properties:
+        finding: { $ref: "#/components/schemas/Finding" }
+        evidence: { type: array, items: { $ref: "#/components/schemas/Evidence" } }
+    FindingList:
+      type: object
+      required: [findings, total, total_saving_month]
+      properties:
+        findings: { type: array, items: { $ref: "#/components/schemas/Finding" } }
+        total: { type: integer, description: Matching findings on all pages. }
+        total_saving_month: { type: number, format: double, description: Over all pages. }
+    Snooze:
+      type: object
+      required: [days]
+      properties:
+        days: { type: integer, minimum: 1, maximum: 365 }
+    Resource:
+      type: object
+      required: [resource, tags, monthly_cost, last_seen, metrics, open_findings]
+      properties:
+        resource: { $ref: "#/components/schemas/ResourceRef" }
+        tags: { type: object, additionalProperties: { type: string } }
+        monthly_cost: { type: number, format: double, description: USD list price. 0 when unknown. }
+        last_seen: { type: string, format: date-time }
+        metrics:
+          type: object
+          description: Latest daily values.
+          additionalProperties: { type: number, format: double }
+        open_findings: { type: array, items: { type: integer, format: int64 } }
+    ResourceList:
+      type: object
+      required: [resources, total, summary]
+      properties:
+        resources: { type: array, items: { $ref: "#/components/schemas/Resource" } }
+        total: { type: integer, description: Matching resources on all pages. }
+        summary: { $ref: "#/components/schemas/ResourceSummary" }
+    ResourceSummary:
+      type: object
+      description: Everything of the requested kind, whatever the other filters are.
+      required: [resources, monthly_cost, flagged, saving_month, sources]
+      properties:
+        resources: { type: integer }
+        monthly_cost: { type: number, format: double }
+        flagged: { type: integer, description: Resources with open findings. }
+        saving_month: { type: number, format: double, description: Estimated saving of their open findings. }
+        sources: { type: array, items: { type: string }, description: Sources that have such resources. }
+    Source:
+      type: object
+      required: [id, kind, status, resources, open_findings]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        status: { type: string, enum: [ok, error, skipped] }
+        last_scan_at: { type: string, format: date-time }
+        resources: { type: integer }
+        open_findings: { type: integer }
+    SourceList:
+      type: object
+      required: [sources]
+      properties:
+        sources: { type: array, items: { $ref: "#/components/schemas/Source" } }
+    Rule:
+      type: object
+      required: [id, area, severity, title, description, trigger, savings, enabled, open_findings]
+      properties:
+        id: { type: string }
+        area: { type: string }
+        severity: { type: string, description: low, medium, high, or auto when it depends on the saving. }
+        title: { type: string }
+        description: { type: string }
+        trigger: { type: string }
+        savings: { type: string }
+        enabled: { type: boolean }
+        open_findings: { type: integer }
+    RuleList:
+      type: object
+      required: [rules]
+      properties:
+        rules: { type: array, items: { $ref: "#/components/schemas/Rule" } }
+    RuleUpdate:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    Token:
+      type: object
+      required: [id, name, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+    TokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens: { type: array, items: { $ref: "#/components/schemas/Token" } }
+    TokenCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+    TokenCreated:
+      type: object
+      required: [token, secret]
+      properties:
+        token: { $ref: "#/components/schemas/Token" }
+        secret: { type: string }

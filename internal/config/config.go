@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,6 +34,23 @@ type Config struct {
 	ModelPricing map[string]pricing.ModelPrice `yaml:"model_pricing"`
 	Audit        AuditConfig                   `yaml:"audit"`
 	Telemetry    TelemetryConfig               `yaml:"telemetry"`
+	Server       ServerConfig                  `yaml:"server"`
+}
+
+// ServerConfig configures the findings store, the API, rules and license.
+type ServerConfig struct {
+	// DataDir holds the findings database. Empty = findings are not stored.
+	DataDir string `yaml:"data_dir"`
+	// RulesDir holds YAML files that adjust the built-in audit rules.
+	RulesDir string `yaml:"rules_dir"`
+	// LicenseFile holds an enterprise license. Open-source features never
+	// need one.
+	LicenseFile string `yaml:"license_file"`
+	// Listen is the address of the API. serve opens it only when DataDir
+	// is set.
+	Listen string `yaml:"listen"`
+	// AdminPasswordFile holds the admin password, e.g. a mounted Secret.
+	AdminPasswordFile string `yaml:"admin_password_file"`
 }
 
 // ProxyConfig configures the AI token gateway listener.
@@ -112,13 +132,25 @@ type AuditConfig struct {
 	GCP                  GCPAuditConfig   `yaml:"gcp"`
 	DigitalOcean         DOAuditConfig    `yaml:"digitalocean"`
 	Azure                AzureAuditConfig `yaml:"azure"`
+	// These sources are read only when configured here.
+	LiteLLM LiteLLMAuditConfig `yaml:"litellm"`
+	VLLM    VLLMAuditConfig    `yaml:"vllm"`
+	GitHub  GitHubAuditConfig  `yaml:"github"`
+	Trivy   TrivyAuditConfig   `yaml:"trivy"`
 	// LookbackDays is the utilization window for cloud VMs and databases.
 	LookbackDays int `yaml:"lookback_days"`
 	// VMIdleCPUPercent flags VMs whose average CPU is below this value.
 	VMIdleCPUPercent float64 `yaml:"vm_idle_cpu_percent"`
 	// DBIdleCPUPercent flags databases whose average CPU is below this value.
 	DBIdleCPUPercent float64 `yaml:"db_idle_cpu_percent"`
+
+	set map[string]bool
 }
+
+// IsSet reports whether the configuration file sets an audit key, given as a
+// dotted path such as "kubernetes.headroom_percent". Explicit values take
+// precedence over rule files; defaults do not.
+func (a AuditConfig) IsSet(key string) bool { return a.set[key] }
 
 // ComputePricing is the blended on-demand price used for Kubernetes math.
 type ComputePricing struct {
@@ -165,6 +197,34 @@ type AzureAuditConfig struct {
 type DOAuditConfig struct {
 	// Token is usually ${DIGITALOCEAN_TOKEN}.
 	Token string `yaml:"token"`
+}
+
+// LiteLLMAuditConfig configures reading a LiteLLM proxy.
+type LiteLLMAuditConfig struct {
+	URL string `yaml:"url"`
+	// APIKey is usually ${LITELLM_API_KEY}, a key of a proxy_admin_viewer.
+	APIKey string `yaml:"api_key"`
+}
+
+// VLLMAuditConfig configures reading vLLM servers.
+type VLLMAuditConfig struct {
+	// Endpoints are base URLs; /metrics is added.
+	Endpoints []string `yaml:"endpoints"`
+}
+
+// GitHubAuditConfig configures reading GitHub Actions.
+type GitHubAuditConfig struct {
+	Repositories []string `yaml:"repositories"` // owner/name
+	// Token is usually ${GITHUB_TOKEN}, with read access to Actions.
+	Token string `yaml:"token"`
+	// URL is the API of GitHub Enterprise Server. Empty = github.com.
+	URL string `yaml:"url"`
+}
+
+// TrivyAuditConfig configures reading Trivy reports.
+type TrivyAuditConfig struct {
+	// Reports is a JSON report or a directory of them.
+	Reports string `yaml:"reports"`
 }
 
 // TelemetryConfig configures metrics and the optional cloud shipper.
@@ -226,6 +286,7 @@ func Default() *Config {
 			MetricsListen: ":9090",
 			ShipInterval:  time.Minute,
 		},
+		Server: ServerConfig{Listen: "127.0.0.1:8081"},
 	}
 }
 
@@ -267,7 +328,27 @@ func Parse(raw []byte, cfg *Config) error {
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
+	var doc struct {
+		Audit map[string]any `yaml:"audit"`
+	}
+	if err := yaml.Unmarshal([]byte(expanded), &doc); err != nil {
+		return err
+	}
+	cfg.Audit.set = map[string]bool{}
+	markSet(cfg.Audit.set, "", doc.Audit)
 	return nil
+}
+
+func markSet(set map[string]bool, prefix string, m map[string]any) {
+	for k, v := range m {
+		switch v := v.(type) {
+		case nil: // "key:" without a value keeps the default
+		case map[string]any:
+			markSet(set, prefix+k+".", v)
+		default:
+			set[prefix+k] = true
+		}
+	}
 }
 
 func (c *Config) applyEnv() {
@@ -286,9 +367,48 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("TORQBIT_CLUSTER_NAME"); v != "" {
 		c.Telemetry.ClusterName = v
 	}
+	if v := os.Getenv("TORQBIT_DATA_DIR"); v != "" {
+		c.Server.DataDir = v
+	}
+	if v := os.Getenv("TORQBIT_LICENSE_FILE"); v != "" {
+		c.Server.LicenseFile = v
+	}
+	if v := os.Getenv("TORQBIT_ADMIN_PASSWORD_FILE"); v != "" {
+		c.Server.AdminPasswordFile = v
+	}
 	if c.Audit.DigitalOcean.Token == "" {
 		c.Audit.DigitalOcean.Token = firstEnv("DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN")
 	}
+	if c.Audit.LiteLLM.APIKey == "" {
+		c.Audit.LiteLLM.APIKey = os.Getenv("LITELLM_API_KEY")
+	}
+	if c.Audit.GitHub.Token == "" {
+		c.Audit.GitHub.Token = firstEnv("GITHUB_TOKEN", "GH_TOKEN")
+	}
+}
+
+// repository is owner/name; both end up in URLs and commands.
+var repository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+func (a AuditConfig) validateSources() (errs []error) {
+	urls := map[string][]string{"audit.litellm.url": {a.LiteLLM.URL}, "audit.github.url": {a.GitHub.URL}, "audit.vllm.endpoints": a.VLLM.Endpoints}
+	for _, key := range []string{"audit.litellm.url", "audit.github.url", "audit.vllm.endpoints"} {
+		for _, v := range urls[key] {
+			if v == "" && key != "audit.vllm.endpoints" {
+				continue
+			}
+			// The value may hold a password, so it is not repeated.
+			if u, err := url.Parse(v); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.User != nil {
+				errs = append(errs, fmt.Errorf("%s must be a URL such as http://host:4000, without a user name or query", key))
+			}
+		}
+	}
+	for _, r := range a.GitHub.Repositories {
+		if !repository.MatchString(r) || strings.HasSuffix(r, "/.") || strings.HasSuffix(r, "/..") {
+			errs = append(errs, fmt.Errorf("audit.github.repositories: %q must look like owner/name", r))
+		}
+	}
+	return errs
 }
 
 func firstEnv(keys ...string) string {
@@ -303,6 +423,9 @@ func firstEnv(keys ...string) string {
 // Validate checks cross references and value ranges.
 func (c *Config) Validate() error {
 	var errs []error
+	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
+		errs = append(errs, fmt.Errorf("server.listen %q must be an address such as 127.0.0.1:8081", c.Server.Listen))
+	}
 	for name, u := range c.Upstreams {
 		switch u.Type {
 		case UpstreamOpenAI, UpstreamAzure, UpstreamGemini:
@@ -364,6 +487,7 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	errs = append(errs, c.Audit.validateSources()...)
 	k := c.Audit.Kubernetes
 	if k.HeadroomPercent < 0 || k.HeadroomPercent > 500 {
 		errs = append(errs, fmt.Errorf("audit.kubernetes.headroom_percent must be between 0 and 500"))

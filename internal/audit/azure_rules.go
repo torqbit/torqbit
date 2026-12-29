@@ -5,9 +5,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/torqbit/torqbit/internal/rules"
 )
 
-// Azure sizing, pricing and finding rules. They are kept free of SDK types
+// Azure sizing, pricing and the database rule. They are kept free of SDK types
 // so the live scanner, the demo dataset and the tests share them.
 
 // azureSizeRE matches Standard_<family><vCPUs><features>[_v<n>], e.g.
@@ -46,7 +48,9 @@ const (
 	skipUnknownSize = "size name not recognised or not priced"
 	skipSmallest    = "already the smallest size Torqbit recommends in its series"
 	skipNotHalvable = "vCPU count is not a power of two, so there is no size with half the vCPUs"
-	skipPeakCPU     = "busy hours: 95th-percentile hour is 30% CPU or more, or the busiest hour is 50% or more"
+	skipPeakCPU     = "busy hours: the 95th-percentile or busiest hour is above the rule's limit"
+	skipAvgCPU      = "average CPU at or above vm_idle_cpu_percent"
+	skipHistory     = "not enough CPU history"
 )
 
 // azureLegacySize describes a Dv2 / DSv2 size. Their names number the size
@@ -256,40 +260,7 @@ func AzureDiskMonthlyCost(sku string, sizeGiB int64) float64 {
 	return float64(billed) * rate
 }
 
-// --- commands --------------------------------------------------------------
-
-func azureVMResizeCmd(sub, rg, name, size string) string {
-	return fmt.Sprintf("az vm resize --subscription %s -g %s -n %s --size %s", sub, shellQuote(rg), shellQuote(name), size)
-}
-
-// --- findings --------------------------------------------------------------
-
-// azureVMFinding applies the downsizing rules to a VM whose average CPU is
-// already below the idle threshold. With no recommendation it returns the
-// reason instead.
-func azureVMFinding(sub, region, rg, name, size string, cpu VMCPU, lookback int) (WasteFinding, string) {
-	if _, ok := AzureVMHourlyPrice(size); !ok {
-		return WasteFinding{}, skipUnknownSize
-	}
-	steps := vmSteps(cpu)
-	if steps == 0 {
-		return WasteFinding{}, skipPeakCPU
-	}
-	rec, why := azureDownsize(size, steps)
-	if rec == "" {
-		return WasteFinding{}, why
-	}
-	cur, _ := AzureVMHourlyPrice(size)
-	nxt, ok := AzureVMHourlyPrice(rec)
-	if !ok {
-		return WasteFinding{}, skipUnknownSize
-	}
-	f := vmFinding(ProviderAzure, name, name, sub, region, size, rec, cur, nxt, cpu, lookback, azureVMResizeCmd(sub, rg, name, rec))
-	f.ID = fmt.Sprintf("azure/vm/%s/%s", rg, name)
-	f.ResourceName = rg + "/" + name
-	f.Actions[0].Description = fmt.Sprintf("Resize %s from %s to %s (the VM restarts; deallocate first if the size is unavailable on its host)", name, size, rec)
-	return f, ""
-}
+// --- databases -------------------------------------------------------------
 
 // AzureDBKind identifies the database service.
 type AzureDBKind string
@@ -301,7 +272,7 @@ const (
 	AzureSQLDatabase  AzureDBKind = "sql-database"
 )
 
-// AzureDB is the input to the idle-database rules.
+// AzureDB describes an Azure database.
 type AzureDB struct {
 	Kind         AzureDBKind
 	Subscription string
@@ -315,10 +286,6 @@ type AzureDB struct {
 	VCores       int    // SQL Database only
 	Replicas     int    // Hyperscale HA replicas
 	HA           bool   // flexible server high availability
-	AvgCPU       float64
-	MaxCPU       float64
-	MaxConns     float64
-	HaveConns    bool
 }
 
 var azureDBResourceType = map[AzureDBKind]string{
@@ -365,69 +332,46 @@ func (d AzureDB) cli() string {
 	}
 }
 
-// AzureDBFinding applies the idle-database rules.
-func AzureDBFinding(d AzureDB, idlePct float64, lookback int) (WasteFinding, bool) {
+// evalAzureDB applies the idle-database rule to one Azure database.
+func (e *Engine) evalAzureDB(rule *rules.Rule, r *Resource) (WasteFinding, bool) {
+	db, d := r.DB, *r.DB.Azure
 	hourly, ok := d.hourly()
 	if !ok {
 		return WasteFinding{}, false
 	}
-	cost := hourly * HoursPerMonth
-	res := d.Server
-	if d.Kind == AzureSQLDatabase {
-		res = d.Server + "/" + d.Name
-	}
-	f := WasteFinding{
-		ID:             d.id(),
-		Provider:       ProviderAzure,
-		Category:       CategoryDatabaseIdle,
-		Account:        d.Subscription,
-		Region:         d.Region,
-		ResourceType:   azureDBResourceType[d.Kind],
-		ResourceID:     res,
-		ResourceName:   fmt.Sprintf("%s/%s (%s)", d.Group, res, d.Engine),
-		Current:        d.current(),
-		Utilization:    fmt.Sprintf("cpu avg %.1f%%, %s %.0f (%dd)", d.AvgCPU, map[bool]string{true: "new conns", false: "max conns"}[d.Kind == AzureSQLDatabase], d.MaxConns, lookback),
-		MonthlyCostUSD: cost,
-		Metrics:        map[string]float64{"cpu_avg_pct": d.AvgCPU, "cpu_max_pct": d.MaxCPU, "connections_max": d.MaxConns},
-	}
-	base := fmt.Sprintf("az %s update --subscription %s -g %s", d.cli(), d.Subscription, shellQuote(d.Group))
-	if d.Kind == AzureSQLDatabase {
-		base += fmt.Sprintf(" -s %s -n %s", shellQuote(d.Server), shellQuote(d.Name))
-	} else {
-		base += " -n " + shellQuote(d.Server)
-	}
+	isSQL := d.Kind == AzureSQLDatabase
+	cost, idlePct := hourly*HoursPerMonth, rule.Param("avg_cpu_below_pct")
+	f := newFinding(r, CategoryDatabaseIdle)
+	f.Current = d.current()
+	f.Utilization = fmt.Sprintf("cpu avg %.1f%%, %s %.0f (%dd)", db.AvgCPU, map[bool]string{true: "new conns", false: "max conns"}[isSQL], db.MaxConns, e.lookback)
+	f.MonthlyCostUSD = cost
+	vars := map[string]string{"id": r.ID, "account": d.Subscription, "region": d.Region, "group": d.Group, "server": d.Server, "database": d.Name,
+		"service": d.cli(), "tier": d.Tier}
 
 	switch {
-	case d.HaveConns && d.MaxConns < 1 && d.Kind != AzureSQLDatabase:
+	case db.HaveConns && db.MaxConns < 1 && !isSQL:
 		days := map[AzureDBKind]int{AzurePostgresFlex: 7, AzureMySQLFlex: 30}[d.Kind]
 		f.Recommended = "stop server"
-		f.Reason = fmt.Sprintf("No client connections in %d days. A stopped server bills only storage, but Azure restarts it automatically after %d days: delete it (after a backup) if it is no longer needed.", lookback, days)
+		f.Reason = fmt.Sprintf("No client connections in %d days. A stopped server bills only storage, but Azure restarts it automatically after %d days: delete it (after a backup) if it is no longer needed.", e.lookback, days)
 		f.MonthlySavingsUSD = cost
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: fmt.Sprintf("Stop the server (it restarts automatically after %d days)", days),
-			Command:     fmt.Sprintf("az %s stop --subscription %s -g %s -n %s", d.cli(), d.Subscription, shellQuote(d.Group), shellQuote(d.Server)),
-		}}
-	case d.HaveConns && d.MaxConns < 1 && d.Tier == "GeneralPurpose":
+		vars["restart_days"] = strconv.Itoa(days)
+		f.Actions = e.fix(rule, "azure-flexible-unused", vars)
+	case db.HaveConns && db.MaxConns < 1 && d.Tier == "GeneralPurpose":
 		f.Recommended = "serverless, auto-pause 1h"
-		f.Reason = fmt.Sprintf("No successful connections in %d days. Serverless pauses after an hour idle and then bills only storage; it resumes on the next connection.", lookback)
+		f.Reason = fmt.Sprintf("No successful connections in %d days. Serverless pauses after an hour idle and then bills only storage; it resumes on the next connection.", e.lookback)
 		f.MonthlySavingsUSD = cost
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Switch to the serverless compute model with auto-pause",
-			Command:     base + fmt.Sprintf(" --edition GeneralPurpose --compute-model Serverless --family Gen5 --capacity %d --auto-pause-delay 60", d.VCores),
-		}}
-	case d.AvgCPU < idlePct && d.MaxCPU < 40:
-		next := d
-		var cmd string
-		if d.Kind == AzureSQLDatabase {
+		vars["current"] = strconv.Itoa(d.VCores)
+		f.Actions = e.fix(rule, "azure-sql-unused", vars)
+	case lowCPU(rule, db):
+		next, fix := d, "azure-flexible-downsize"
+		if isSQL {
 			v, ok := DownsizeAzureSQLVCores(d.VCores)
 			if !ok {
 				return f, false
 			}
-			next.VCores = v
+			next.VCores, fix = v, "azure-sql-downsize"
 			f.Recommended = fmt.Sprintf("%s %d vCores", d.Tier, v)
-			cmd = base + fmt.Sprintf(" --capacity %d", v)
+			vars["recommended"] = strconv.Itoa(v)
 		} else {
 			if d.Tier == "Burstable" {
 				return f, false // already the smallest class
@@ -438,7 +382,7 @@ func AzureDBFinding(d AzureDB, idlePct float64, lookback int) (WasteFinding, boo
 			}
 			next.SKU = sku
 			f.Recommended = sku
-			cmd = base + fmt.Sprintf(" --sku-name %s --tier %s", sku, d.Tier)
+			vars["recommended"] = sku
 		}
 		if d.HA {
 			f.Recommended += " HA"
@@ -447,45 +391,50 @@ func AzureDBFinding(d AzureDB, idlePct float64, lookback int) (WasteFinding, boo
 		if !ok {
 			return f, false
 		}
-		f.Reason = fmt.Sprintf("Average CPU %.1f%% is below %.0f%% over %d days. Scaling compute causes a brief reconnect.", d.AvgCPU, idlePct, lookback)
+		f.Reason = fmt.Sprintf("Average CPU %.1f%% is below %.0f%% over %d days. Scaling compute causes a brief reconnect.", db.AvgCPU, idlePct, e.lookback)
 		f.MonthlySavingsUSD = cost - nh*HoursPerMonth
-		f.Actions = []DownsizeAction{{Kind: ActionCLI, Description: "Scale compute down one step", Command: cmd}}
+		f.Actions = e.fix(rule, fix, vars)
 	default:
 		return f, false
 	}
 	return f, true
 }
 
-// AzureDiskFinding builds an orphaned-disk finding.
-func AzureDiskFinding(sub, region, rg, name, diskID, sku string, sizeGiB int64, ageDays int) WasteFinding {
-	cost := AzureDiskMonthlyCost(sku, sizeGiB)
-	util := "unattached"
+// --- resources ---------------------------------------------------------------
+
+func azureVM(sub, region, rg, name, armID, size string) *Resource {
+	return &Resource{Kind: KindVM, Provider: ProviderAzure, Account: sub, Region: region, Type: "VirtualMachine", ID: armID, Name: name,
+		findingID: fmt.Sprintf("azure/vm/%s/%s", rg, name), shortID: name, displayName: rg + "/" + name,
+		VM: &VMSpec{Size: size, Group: rg}, logAttrs: []any{"resource_group", rg}}
+}
+
+func azureDisk(sub, region, rg, name, armID, sku string, sizeGiB int64, ageDays int) *Resource {
+	idle := "unattached"
 	if ageDays > 0 {
-		util = fmt.Sprintf("unattached, %dd since last change", ageDays)
+		idle = fmt.Sprintf("unattached, %dd since last change", ageDays)
 	}
-	return WasteFinding{
-		ID:                fmt.Sprintf("azure/disk/%s/%s", rg, name),
-		Provider:          ProviderAzure,
-		Category:          CategoryOrphanedVolume,
-		Account:           sub,
-		Region:            region,
-		ResourceType:      "ManagedDisk",
-		ResourceID:        diskID,
-		ResourceName:      rg + "/" + name,
-		Current:           fmt.Sprintf("%s %dGiB, unattached", sku, sizeGiB),
-		Recommended:       "snapshot and delete",
-		Utilization:       util,
-		Reason:            "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
-		MonthlyCostUSD:    cost,
-		MonthlySavingsUSD: cost,
-		Actions: []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Create an incremental snapshot, then delete the disk",
-			Command: fmt.Sprintf("az snapshot create --subscription %[1]s -g %[2]s -n %[3]s --source %[4]s --incremental true && az disk delete --subscription %[1]s -g %[2]s -n %[5]s --yes",
-				sub, shellQuote(rg), shellQuote(name+"-torqbit-backup"), shellQuote(diskID), shellQuote(name)),
-			Destructive: true,
-		}},
+	return &Resource{Kind: KindVolume, Provider: ProviderAzure, Account: sub, Region: region, Type: "ManagedDisk", ID: armID, Name: name,
+		MonthlyCostUSD: AzureDiskMonthlyCost(sku, sizeGiB),
+		findingID:      fmt.Sprintf("azure/disk/%s/%s", rg, name), displayName: rg + "/" + name,
+		Volume: &VolumeSpec{Group: rg, Size: fmt.Sprintf("%s %dGiB", sku, sizeGiB), Idle: idle}}
+}
+
+func azureDatabase(d AzureDB) *Resource {
+	res := d.Server
+	if d.Kind == AzureSQLDatabase {
+		res = d.Server + "/" + d.Name
 	}
+	return &Resource{Kind: KindDatabase, Provider: ProviderAzure, Account: d.Subscription, Region: d.Region, Type: azureDBResourceType[d.Kind],
+		ID: d.Group + "/" + res, Name: res, findingID: d.id(), shortID: res, displayName: fmt.Sprintf("%s/%s (%s)", d.Group, res, d.Engine),
+		DB: &DBSpec{HA: d.HA, Nodes: 1, Azure: &d}}
+}
+
+// setUsage records measurements. For DigitalOcean, avg is not available.
+func (r *Resource) setUsage(avgCPU, maxCPU, maxConns float64, haveConns bool) *Resource {
+	r.DB.AvgCPU, r.DB.MaxCPU, r.DB.MaxConns, r.DB.HaveConns = avgCPU, maxCPU, maxConns, haveConns
+	r.Metrics = map[string]float64{"cpu_avg_pct": avgCPU, "cpu_max_pct": maxCPU, "connections_max": maxConns}
+	r.NoData = false
+	return r
 }
 
 func azureTagTrue(tags map[string]*string, key string) bool {

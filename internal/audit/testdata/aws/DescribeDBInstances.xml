@@ -1,0 +1,6 @@
+<DescribeDBInstancesResponse xmlns="http://rds.amazonaws.com/doc/2014-10-31/"><DescribeDBInstancesResult><DBInstances>
+<DBInstance><DBInstanceIdentifier>db-unused</DBInstanceIdentifier><DBInstanceClass>db.m5.large</DBInstanceClass><Engine>mysql</Engine><MultiAZ>false</MultiAZ><DBInstanceStatus>available</DBInstanceStatus><InstanceCreateTime>{{daysAgo 90}}</InstanceCreateTime></DBInstance>
+<DBInstance><DBInstanceIdentifier>db-quiet</DBInstanceIdentifier><DBInstanceClass>db.r5.2xlarge</DBInstanceClass><Engine>postgres</Engine><MultiAZ>true</MultiAZ><DBInstanceStatus>available</DBInstanceStatus><InstanceCreateTime>{{daysAgo 90}}</InstanceCreateTime></DBInstance>
+<DBInstance><DBInstanceIdentifier>db-busy</DBInstanceIdentifier><DBInstanceClass>db.r5.large</DBInstanceClass><Engine>postgres</Engine><MultiAZ>false</MultiAZ><DBInstanceStatus>available</DBInstanceStatus><InstanceCreateTime>{{daysAgo 90}}</InstanceCreateTime></DBInstance>
+<DBInstance><DBInstanceIdentifier>db-stopped</DBInstanceIdentifier><DBInstanceClass>db.r5.large</DBInstanceClass><Engine>postgres</Engine><MultiAZ>false</MultiAZ><DBInstanceStatus>stopped</DBInstanceStatus><InstanceCreateTime>{{daysAgo 90}}</InstanceCreateTime></DBInstance>
+</DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>

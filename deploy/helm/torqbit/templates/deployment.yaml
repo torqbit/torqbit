@@ -1,3 +1,6 @@
+{{- if and .Values.ui.enabled (gt (int .Values.replicaCount) 1) }}
+{{- fail "The web interface keeps its data in one pod: set replicaCount to 1, or ui.enabled to false" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -76,6 +79,10 @@ spec:
               containerPort: 8080
             - name: metrics
               containerPort: 9090
+            {{- if .Values.ui.enabled }}
+            - name: ui
+              containerPort: 8081
+            {{- end }}
           readinessProbe:
             httpGet: {path: /readyz, port: gateway}
             periodSeconds: 10
@@ -93,9 +100,22 @@ spec:
             - name: config
               mountPath: /etc/torqbit
               readOnly: true
-            {{- if .Values.persistence.enabled }}
+            {{- if or .Values.persistence.enabled .Values.ui.enabled }}
             - name: state
               mountPath: /var/lib/torqbit
+            {{- end }}
+            {{- if .Values.ui.enabled }}
+            - name: admin
+              mountPath: /etc/torqbit-admin
+              readOnly: true
+            {{- end }}
+            {{- if .Values.license.secret.name }}
+            - name: license
+              mountPath: /etc/torqbit-license
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
         - name: config
@@ -105,6 +125,32 @@ spec:
         - name: state
           persistentVolumeClaim:
             claimName: {{ include "torqbit.fullname" . }}-state
+        {{- else if .Values.ui.enabled }}
+        - name: state
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.ui.enabled }}
+        - name: admin
+          secret:
+            secretName: {{ include "torqbit.adminSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ include "torqbit.adminSecretKey" . }}
+                path: password
+        {{- end }}
+        {{- with .Values.license.secret }}
+        {{- if .name }}
+        - name: license
+          secret:
+            secretName: {{ .name }}
+            defaultMode: 0440
+            items:
+              - key: {{ .key }}
+                path: license
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

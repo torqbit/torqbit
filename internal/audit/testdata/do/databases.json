@@ -1,0 +1,4 @@
+{"databases": [
+ {"id": "db-1", "name": "sessions", "engine": "pg", "status": "online", "size": "db-s-4vcpu-8gb", "num_nodes": 3, "region": "nyc3", "metrics_endpoints": [{"host": "DBHOST", "port": 65535}]},
+ {"id": "db-2", "name": "creating", "engine": "pg", "status": "creating", "size": "db-s-4vcpu-8gb", "num_nodes": 1, "region": "nyc3"}
+], "links": {}}

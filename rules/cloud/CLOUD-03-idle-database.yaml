@@ -1,0 +1,56 @@
+id: CLOUD-03
+area: cloud
+severity: auto
+title: Idle database
+description: >-
+  A managed database has no clients, or uses so little CPU that a smaller
+  size would serve it.
+evaluator: database-idle
+trigger:
+  text: >-
+    No connections over {{.lookback_days}} days, or average CPU below {{.avg_cpu_below_pct}}% with the busiest hour below {{.busiest_hour_below_pct}}%.
+    DigitalOcean reports samples rather than history: there, the highest sample must be below {{.avg_cpu_below_pct}}%.
+  params:
+    avg_cpu_below_pct: 10 # audit.db_idle_cpu_percent
+    busiest_hour_below_pct: 40
+savings: >-
+  Unused databases: the full compute price. Low CPU: the current size minus
+  one size smaller. On-demand list prices over 730 hours.
+fixes:
+  rds-unused:
+    action: Delete with a final snapshot (restorable at any time)
+    destructive: true
+    command: |-
+      aws rds delete-db-instance --region {{.region}} --db-instance-identifier {{quote .id}} --final-db-snapshot-identifier {{.id}}-torqbit-final-{{.date}}
+  rds-downsize:
+    action: Change instance class to {{.recommended}} in the next maintenance window
+    command: |-
+      aws rds modify-db-instance --region {{.region}} --db-instance-identifier {{quote .id}} --db-instance-class {{.recommended}} --no-apply-immediately
+  cloudsql-unused:
+    action: Stop the instance; restart any time with --activation-policy=ALWAYS
+    command: |-
+      gcloud sql instances patch {{quote .id}} --project {{.account}} --activation-policy=NEVER
+  cloudsql-downsize:
+    action: Change the machine tier (causes a short restart)
+    command: |-
+      gcloud sql instances patch {{quote .id}} --project {{.account}} --tier={{.recommended}}
+  azure-flexible-unused:
+    action: Stop the server (it restarts automatically after {{.restart_days}} days)
+    command: |-
+      az {{.service}} stop --subscription {{.account}} -g {{quote .group}} -n {{quote .server}}
+  azure-flexible-downsize:
+    action: Scale compute down one step
+    command: |-
+      az {{.service}} update --subscription {{.account}} -g {{quote .group}} -n {{quote .server}} --sku-name {{.recommended}} --tier {{.tier}}
+  azure-sql-unused:
+    action: Switch to the serverless compute model with auto-pause
+    command: |-
+      az {{.service}} update --subscription {{.account}} -g {{quote .group}} -s {{quote .server}} -n {{quote .database}} --edition GeneralPurpose --compute-model Serverless --family Gen5 --capacity {{.current}} --auto-pause-delay 60
+  azure-sql-downsize:
+    action: Scale compute down one step
+    command: |-
+      az {{.service}} update --subscription {{.account}} -g {{quote .group}} -s {{quote .server}} -n {{quote .database}} --capacity {{.recommended}}
+  do-downsize:
+    action: Resize the cluster to the smaller plan
+    command: |-
+      doctl databases resize {{.id}} --size {{.recommended}} --num-nodes {{.nodes}} --wait

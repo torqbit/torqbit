@@ -1,0 +1,26 @@
+id: K8S-01
+area: k8s
+severity: auto
+title: Oversized container requests
+description: >-
+  A container reserves far more CPU or memory than it uses at its peak. The
+  reserved capacity cannot be used by other pods, so the cluster needs more
+  nodes than necessary.
+evaluator: container-oversized
+trigger:
+  text: >-
+    Peak usage across all replicas plus {{.headroom_pct}}% headroom is at least {{.min_reduction_pct}}% below the CPU or memory request.
+    Recommendations never go below {{.min_cpu_millicores}}m CPU and {{.min_memory_mib}}Mi memory, and never raise a request.
+  params:
+    headroom_pct: 25 # audit.kubernetes.headroom_percent
+    min_reduction_pct: 10
+    min_cpu_millicores: 10 # audit.kubernetes.min_cpu_millicores
+    min_memory_mib: 32 # audit.kubernetes.min_memory_mib
+savings: Freed CPU and memory requests across all replicas, at the blended rates in audit.pricing.
+fixes:
+  workload:
+    action: Lower {{.container}} requests on {{.kind}}/{{.name}}
+    command: |-
+      kubectl -n {{quote .namespace}} set resources {{.kind}}/{{quote .name}} -c {{quote .container}} --requests=cpu={{.cpu}},memory={{.memory}}
+  unmanaged: # bare pods and custom controllers cannot be patched generically
+    action: Update the {{.owner_kind}} that owns pod {{.pod}} to request cpu={{.cpu}} memory={{.memory}}

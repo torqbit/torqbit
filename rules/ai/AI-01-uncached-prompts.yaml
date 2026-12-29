@@ -1,0 +1,25 @@
+id: AI-01
+area: ai
+severity: auto
+title: Uncached repeated prompt
+description: >-
+  Long prompts are sent again and again without using a prompt cache. Providers
+  charge less for the start of a prompt they have already seen, and a vLLM
+  server answers faster when it does not compute it again.
+evaluator: ai-uncached
+trigger:
+  text: >-
+    At least {{.min_requests}} requests with prompts of {{.min_avg_prompt_tokens}} or more tokens on average.
+    LiteLLM: under {{.max_cached_pct}}% of the prompt tokens in 30 days came from a cache. vLLM: prefix caching is off.
+  params:
+    min_requests: 200
+    min_avg_prompt_tokens: 2000
+    max_cached_pct: 10
+    repeated_share_pct: 50 # assumed, only for the estimate
+    cached_discount_pct: 50 # providers give 50 to 90
+savings: "LiteLLM: assumes that half of the uncached prompt tokens repeat and cost half as much when cached (repeated_share_pct, cached_discount_pct). vLLM: none, because GPU time has no price here."
+fixes:
+  provider:
+    action: Put the part of the prompt that never changes first, and dates, IDs and user input last. For Anthropic models, also mark the end of the fixed part with cache_control.
+  vllm:
+    action: Restart the vLLM server of {{.model}} with --enable-prefix-caching
