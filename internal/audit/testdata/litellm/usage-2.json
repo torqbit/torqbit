@@ -1,0 +1,142 @@
+{
+ "results": [
+  {
+   "date": "2026-12-02",
+   "metrics": {},
+   "breakdown": {
+    "models": {
+     "openai/gpt-4o": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "a3e690053061793bb12ad4c32aace5856f57f1694d3608df1379d240ce1bbc5b": {
+        "metrics": {
+         "spend": 110,
+         "prompt_tokens": 40000000,
+         "completion_tokens": 1000000,
+         "cache_read_input_tokens": 1000000,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 41000000,
+         "successful_requests": 10000,
+         "failed_requests": 1,
+         "api_requests": 10001
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "acme-tuned": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "c0cec0ae8491710ea0a6a1d33a541a3442df20a52d68df4bc4acbcc1663c2fc3": {
+        "metrics": {
+         "spend": 100,
+         "prompt_tokens": 40000000,
+         "completion_tokens": 2000000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 42000000,
+         "successful_requests": 8000,
+         "failed_requests": 1,
+         "api_requests": 8001
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "anthropic/claude": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "162d598709a007c090fb07a1276cd8ef2b06a14dccbab79d70d1966f4b5f3a16": {
+        "metrics": {
+         "spend": 12,
+         "prompt_tokens": 30000000,
+         "completion_tokens": 100000,
+         "cache_read_input_tokens": 29000000,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 30100000,
+         "successful_requests": 900,
+         "failed_requests": 1,
+         "api_requests": 901
+        },
+        "metadata": {}
+       },
+       "008f0747f4e27c8462baa991a538025bcc2dd143e78422f1afbdfcd9e757a20f": {
+        "metrics": {
+         "spend": 2,
+         "prompt_tokens": 10000,
+         "completion_tokens": 10000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 20000,
+         "successful_requests": 20,
+         "failed_requests": 1,
+         "api_requests": 21
+        },
+        "metadata": {}
+       },
+       "6e1740b4bc5aa0bded03968d08cc3dfba099db200205b94cc6bce0cb803adace": {
+        "metrics": {
+         "spend": 300,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "ba17fe185a9b32641f9b0fd01da929d4dc722e7c74d54fea6e4a706d43d7f4a4": {
+        "metrics": {
+         "spend": 5,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "text-embedding-3-large": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "0388fb626ca89a127847443989334b8c29e17567bc03a7a2ed13effca701a4a1": {
+        "metrics": {
+         "spend": 5,
+         "prompt_tokens": 40000000,
+         "completion_tokens": 0,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 40000000,
+         "successful_requests": 9000,
+         "failed_requests": 1,
+         "api_requests": 9001
+        },
+        "metadata": {}
+       }
+      }
+     }
+    },
+    "entities": {},
+    "api_keys": {},
+    "providers": {}
+   }
+  }
+ ],
+ "metadata": {
+  "page": 2,
+  "total_pages": 2,
+  "has_more": false
+ }
+}

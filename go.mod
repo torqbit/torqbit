@@ -2,6 +2,8 @@ module github.com/torqbit/torqbit
 
 go 1.27.0
 
+ignore ./web/node_modules
+
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1

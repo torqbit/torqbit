@@ -30,6 +30,11 @@ const (
 	ProviderDO    Provider = "do"
 	ProviderAzure Provider = "azure"
 	ProviderAI    Provider = "ai"
+
+	ProviderLiteLLM Provider = "litellm"
+	ProviderVLLM    Provider = "vllm"
+	ProviderGitHub  Provider = "github"
+	ProviderTrivy   Provider = "trivy"
 )
 
 // Category classifies a finding.
@@ -43,6 +48,10 @@ const (
 	CategoryDatabaseIdle    Category = "database-downsize"
 	CategoryOrphanedVolume  Category = "orphaned-volume"
 	CategoryAIModelOverkill Category = "ai-model-downgrade"
+	CategoryAIUncached      Category = "ai-uncached-prompt"
+	CategoryAIKeyBudget     Category = "ai-key-without-budget"
+	CategoryAIAgentOutlier  Category = "ai-agent-outlier"
+	CategoryCIFlaky         Category = "ci-flaky-job"
 )
 
 // Severity is derived from monthly savings.
@@ -130,6 +139,9 @@ type WasteFinding struct {
 	RuleID    string    `json:"-"`
 	RuleTitle string    `json:"-"`
 	Resource  *Resource `json:"-"`
+	// Advisory findings matter even without a saving, so the minimum saving
+	// does not hide them.
+	Advisory bool `json:"-"`
 }
 
 // ProviderStatus records how a scanner run went.
@@ -192,7 +204,7 @@ var ErrNotConfigured = errors.New("provider credentials not configured")
 type RunOptions struct {
 	// Explicit providers are scanned even if Detect reports false.
 	Explicit bool
-	// MinMonthlySavingsUSD drops smaller findings.
+	// MinMonthlySavingsUSD drops smaller findings, except advisory ones.
 	MinMonthlySavingsUSD float64
 	// PerProviderTimeout bounds each scanner (0 = no timeout).
 	PerProviderTimeout time.Duration
@@ -252,7 +264,7 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 			// Partial results are kept even when a scanner reports an error.
 			var kept []WasteFinding
 			for _, f := range res.Findings {
-				if f.MonthlySavingsUSD >= opts.MinMonthlySavingsUSD {
+				if f.Advisory || f.MonthlySavingsUSD >= opts.MinMonthlySavingsUSD {
 					kept = append(kept, f)
 				}
 			}

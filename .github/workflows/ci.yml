@@ -46,6 +46,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Vet and check formatting
         run: |
           go vet -tags "$TAGS" ./...
@@ -63,12 +69,16 @@ jobs:
       - name: Test
         run: go test -tags "$TAGS" -race -count=1 ./...
 
+      - name: Build and test the web interface
+        run: make test-ui
+
       - name: Build and run
         run: |
-          CGO_ENABLED=0 go build -tags "$TAGS" -o "$RUNNER_TEMP/torqbit" ./cmd/torqbit
+          CGO_ENABLED=0 go build -tags "ui,$TAGS" -o "$RUNNER_TEMP/torqbit" ./cmd/torqbit
           "$RUNNER_TEMP/torqbit" version
           "$RUNNER_TEMP/torqbit" license status
           "$RUNNER_TEMP/torqbit" audit --demo > /dev/null
+          scripts/check-ui.sh "$RUNNER_TEMP/torqbit"
 
       - name: The open-source binary contains no ee/ code
         if: matrix.tags == ''

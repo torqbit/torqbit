@@ -126,7 +126,8 @@ model_pricing:
 audit:
   # How often `serve` re-runs the audit.
   interval: 6h
-  # Empty = auto-detect credentials for k8s, aws, gcp and do.
+  # Empty = auto-detect credentials for k8s, aws, gcp, azure and do, plus the
+  # sources configured below (litellm, vllm, github, trivy).
   providers: []
   # Hide findings that save less than this per month.
   min_monthly_savings_usd: 1
@@ -174,6 +175,21 @@ audit:
   digitalocean:
     # A read-only token is sufficient.
     token: ${DIGITALOCEAN_TOKEN}
+  # The sources below are read only when you configure them here.
+  # litellm:
+  #   url: http://litellm:4000
+  #   # Key of a user with the read-only role proxy_admin_viewer.
+  #   api_key: ${LITELLM_API_KEY}
+  # vllm:
+  #   endpoints: [http://vllm:8000] # /metrics is added
+  # github:
+  #   repositories: [acme/shop]
+  #   # Fine-grained token with read access to Actions (and Metadata).
+  #   token: ${GITHUB_TOKEN}
+  #   # url: https://github.example.com/api/v3 # GitHub Enterprise Server
+  # trivy:
+  #   # A report written by `trivy ... --format json`, or a directory of them.
+  #   reports: /var/lib/trivy-reports
 
 # ---------------------------------------------------------------------------
 # Telemetry

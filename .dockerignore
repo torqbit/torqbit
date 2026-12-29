@@ -4,3 +4,5 @@ coverage.*
 *.test
 patches
 deploy
+web/node_modules
+web/dist

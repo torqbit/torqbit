@@ -5,7 +5,7 @@
 #   - or run it by hand:  Actions → Release → Run workflow, enter v1.2.0
 #                         (the tag is created on the selected branch's latest commit)
 #
-# Jobs: test → build (six platforms in parallel, cross-compiled on Linux) →
+# Jobs: test → ui (the web interface, once) → build (six platforms in parallel, cross-compiled on Linux) →
 # package (merge + checksums) → smoke (each OS installs its binary with the
 # real installer and runs it) → publish.
 # Nothing is published unless every earlier job passes.
@@ -97,6 +97,42 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+  # The web interface is the same for every platform.
+  ui:
+    name: Build the web interface
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "$COMMIT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and test
+        run: make test-ui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 7
+
   # One job per platform, in parallel. Each cold build compiles the whole
   # dependency tree (Kubernetes, AWS, Azure and Google Cloud SDKs) for its
   # OS/CPU, about 3.5 minutes on a 2-CPU runner; one after another, six took
@@ -104,7 +140,7 @@ jobs:
   # go.sum, so later releases mostly skip recompiling the dependencies.
   build:
     name: Build ${{ matrix.target }}
-    needs: test
+    needs: [test, ui]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -140,6 +176,11 @@ jobs:
             ~/go/pkg/mod
           key: go-release-${{ steps.names.outputs.slug }}-${{ hashFiles('go.sum') }}
           restore-keys: go-release-${{ steps.names.outputs.slug }}-
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui
+          path: web/dist
 
       - name: Build ${{ matrix.target }}
         env:
@@ -193,6 +234,7 @@ jobs:
             dist/
             scripts/install.sh
             scripts/install.ps1
+            scripts/check-ui.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -253,6 +295,7 @@ jobs:
           "$bin" audit --demo --output json > demo.json
           py=$(command -v python3 || command -v python)
           "$py" -c "import json; d = json.load(open('demo.json')); assert d['findings'], 'no findings'; print(len(d['findings']), 'demo findings')"
+          bash scripts/check-ui.sh "$bin"
 
   publish:
     name: Publish release

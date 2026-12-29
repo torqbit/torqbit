@@ -1,0 +1,53 @@
+{
+ "total_count": 4,
+ "jobs": [
+  {
+   "id": 10,
+   "name": "e2e",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-20T10:00:00Z",
+   "completed_at": "2026-12-20T10:09:30Z",
+   "labels": [
+    "ubuntu-latest"
+   ]
+  },
+  {
+   "id": 11,
+   "name": "e2e",
+   "run_attempt": 2,
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-20T10:20:00Z",
+   "completed_at": "2026-12-20T10:30:00Z",
+   "labels": [
+    "ubuntu-latest"
+   ]
+  },
+  {
+   "id": 12,
+   "name": "unit",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-20T10:00:00Z",
+   "completed_at": "2026-12-20T10:02:00Z",
+   "labels": [
+    "ubuntu-latest"
+   ]
+  },
+  {
+   "id": 13,
+   "name": "deploy",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-20T10:00:00Z",
+   "completed_at": "2026-12-20T10:00:00Z",
+   "labels": [
+    "ubuntu-latest"
+   ]
+  }
+ ]
+}

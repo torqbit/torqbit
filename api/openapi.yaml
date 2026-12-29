@@ -161,6 +161,14 @@ paths:
         - name: kind
           in: query
           schema: { $ref: "#/components/schemas/ResourceKind" }
+        - name: source
+          in: query
+          description: Source id.
+          schema: { type: string }
+        - name: flagged
+          in: query
+          description: Only resources with open findings.
+          schema: { type: boolean }
         - { $ref: "#/components/parameters/Limit" }
         - { $ref: "#/components/parameters/Offset" }
       responses:
@@ -313,7 +321,7 @@ components:
         expires_at: { type: string, format: date-time }
     FindingStatus: { type: string, enum: [open, snoozed, muted, resolved] }
     Severity: { type: string, enum: [low, medium, high] }
-    ResourceKind: { type: string, enum: [vm, volume, database, container, node, ai-usage] }
+    ResourceKind: { type: string, enum: [vm, volume, database, container, node, ai-usage, ai-model, ai-key, ci-job, security-scan] }
     ResourceRef:
       type: object
       required: [id, kind, type, external_id, name, source, account, region, namespace, owner, team]
@@ -387,11 +395,21 @@ components:
         open_findings: { type: array, items: { type: integer, format: int64 } }
     ResourceList:
       type: object
-      required: [resources, total, total_monthly_cost]
+      required: [resources, total, summary]
       properties:
         resources: { type: array, items: { $ref: "#/components/schemas/Resource" } }
-        total: { type: integer }
-        total_monthly_cost: { type: number, format: double }
+        total: { type: integer, description: Matching resources on all pages. }
+        summary: { $ref: "#/components/schemas/ResourceSummary" }
+    ResourceSummary:
+      type: object
+      description: Everything of the requested kind, whatever the other filters are.
+      required: [resources, monthly_cost, flagged, saving_month, sources]
+      properties:
+        resources: { type: integer }
+        monthly_cost: { type: number, format: double }
+        flagged: { type: integer, description: Resources with open findings. }
+        saving_month: { type: number, format: double, description: Estimated saving of their open findings. }
+        sources: { type: array, items: { type: string }, description: Sources that have such resources. }
     Source:
       type: object
       required: [id, kind, status, resources, open_findings]

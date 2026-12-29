@@ -17,20 +17,24 @@ type Kind string
 
 // Resource kinds.
 const (
-	KindVM        Kind = "vm"
-	KindVolume    Kind = "volume"
-	KindDatabase  Kind = "database"
-	KindContainer Kind = "container" // one container of a workload, across its replicas
-	KindNode      Kind = "node"
-	KindAIUsage   Kind = "ai-usage" // one model used by one team
+	KindVM           Kind = "vm"
+	KindVolume       Kind = "volume"
+	KindDatabase     Kind = "database"
+	KindContainer    Kind = "container" // one container of a workload, across its replicas
+	KindNode         Kind = "node"
+	KindAIUsage      Kind = "ai-usage" // one model used by one team or key
+	KindAIModel      Kind = "ai-model" // a model on a self-hosted server
+	KindAIKey        Kind = "ai-key"   // a key of an AI gateway
+	KindCIJob        Kind = "ci-job"
+	KindSecurityScan Kind = "security-scan" // the latest scan of an image or other artifact
 )
 
 // Resource is one thing a collector found, with the measurements rules need.
-// Exactly one of the spec fields at the end is set, matching Kind.
+// At most one of the spec fields at the end is set, matching Kind.
 type Resource struct {
 	Kind      Kind
 	Provider  Provider
-	Account   string // AWS account, GCP project, Azure subscription, cluster
+	Account   string // AWS account, GCP project, Azure subscription, cluster, server, repository
 	Region    string // or zone
 	Namespace string // Kubernetes only
 	Type      string // e.g. "EBSVolume"
@@ -62,6 +66,8 @@ type Resource struct {
 	Containers []ContainerSample
 	Node       *NodeSample
 	AI         *AIUsageStat
+	Key        *AIKeySpec
+	CIJob      *CIJobSpec
 }
 
 // VMSpec describes a virtual machine.

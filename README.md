@@ -114,8 +114,10 @@ go install github.com/torqbit/torqbit/cmd/torqbit@latest   # needs Go 1.27+
 ```
 
 ```bash
-git clone git@github.com:torqbit/torqbit.git && cd torqbit && make build   # binary in torqbit
+git clone git@github.com:torqbit/torqbit.git && cd torqbit && make build   # binary in ./bin; also needs Node.js 22.18+
 ```
+
+`go install` and a plain `go build` include everything except the [web interface](#web-interface). Release binaries, the container image and `make build` include it.
 
 ### Update and uninstall
 
@@ -523,6 +525,31 @@ Skip any cloud resource with the tag/label `torqbit.io/ignore=true` (AWS) or `to
 
 **About Kubernetes usage data.** `metrics-server` reports usage at one moment. Set `audit.kubernetes.samples` and `sample_interval` to take several samples per audit; `torqbit serve` also keeps a rolling 24-hour peak across audits, so its recommendations improve over a day of running.
 
+### LiteLLM, vLLM, GitHub Actions and Trivy
+
+These sources are read only when you add them to `quotas.yaml`:
+
+```yaml
+audit:
+  litellm:
+    url: http://litellm:4000
+    api_key: ${LITELLM_API_KEY}   # key of a user with the role proxy_admin_viewer
+  vllm:
+    endpoints: [http://vllm:8000]
+  github:
+    repositories: [acme/shop]
+    token: ${GITHUB_TOKEN}        # fine-grained, read access to Actions
+  trivy:
+    reports: /var/lib/trivy-reports
+```
+
+- **LiteLLM**: keys, budgets, spend and token counts of the last 30 days. Prompts are not read. Coding agents are recognised by the User-Agent tags that LiteLLM records.
+- **vLLM**: the counters on `/metrics`, which start at zero when the server restarts.
+- **GitHub Actions**: completed runs of the last 14 days, at most the newest 300 per repository. Minutes are priced at GitHub's list price for standard runners. Public repositories, self-hosted runners and larger runners count as $0.
+- **Trivy**: the newest JSON report of each artifact (`trivy image --format json`). Torqbit does not run Trivy, keeps only counts and shows them under **Security scans**. No rule uses them yet.
+
+Known limits of the estimates: LiteLLM reports how much of a prompt was cached, not whether prompts repeat. `AI-01` therefore assumes that half of the uncached part repeats and that caching halves its price. Change `repeated_share_pct` and `cached_discount_pct` in the rule if you know better.
+
 ### Changing the rules
 
 Each check is a YAML file in [`rules/`](rules), with its thresholds, the savings estimate and the fix commands. To change one, put a file with the same `id` and only the fields you want to change in a directory, and set `server.rules_dir` in `quotas.yaml`:
@@ -548,7 +575,11 @@ enabled: false
 | `CLOUD-03` | Idle databases |
 | `K8S-01` | Oversized container requests |
 | `K8S-02` | Nodes that can be removed |
+| `AI-01` | Long prompts that do not use a prompt cache (LiteLLM, vLLM) |
 | `AI-02` | Premium models used for short answers |
+| `AI-03` | Shared LiteLLM keys without a budget |
+| `AI-04` | LiteLLM keys with unusually high coding-agent spend |
+| `CI-01` | GitHub Actions jobs that fail and then pass when run again |
 
 Values set under `audit:` in `quotas.yaml` (such as `vm_idle_cpu_percent`) win over these files, and Torqbit logs a warning when they differ. The example `quotas.yaml` sets them, so remove the line there if you want the rule file to decide. Mistakes such as an unknown parameter stop Torqbit at startup. Fix commands are templates: treat the directory as trusted, because people copy those commands into a shell.
 
@@ -562,13 +593,24 @@ By default, nothing is stored. With `--data-dir <directory>` (or `TORQBIT_DATA_D
 - The database holds resource names, tags and costs, but no credentials. Only the user running Torqbit can read it. Use a local disk and one Torqbit replica.
 - `--demo` uses a separate file, `torqbit-demo.db`.
 
-### API
+### Web interface
 
-`torqbit serve` with a data directory also opens an API for findings, resources, sources and rules on `127.0.0.1:8081` (`server.listen`). It is described in [`api/openapi.yaml`](api/openapi.yaml).
+`torqbit serve` with a data directory also opens a web interface on `127.0.0.1:8081` (`server.listen`):
 
 ```bash
-torqbit serve --demo --data-dir ./data
+torqbit serve --demo --data-dir ./data   # then open http://127.0.0.1:8081
 ```
+
+- **Inbox** lists the findings with their evidence and the command that fixes them. You can copy the fix, snooze a finding for 7 days or mute it. Torqbit never runs a fix.
+- **Resource pages** show virtual machines, storage, databases, Kubernetes, AI models and keys, security scans and GitHub jobs with their cost, usage and findings.
+- **Integrations** shows which sources are connected and the read-only access each one needs.
+- **Rules** turns rules on and off, and **API tokens** manages access for scripts.
+
+The interface is part of the binary and loads nothing from other servers. In a container, set `server.listen` to `0.0.0.0:8081` to reach it from outside.
+
+### API
+
+The same address serves the API that the web interface uses, under `/api/v1`. It is described in [`api/openapi.yaml`](api/openapi.yaml).
 
 **Signing in.** There is one admin account. Its password comes from `TORQBIT_ADMIN_PASSWORD` or the file in `TORQBIT_ADMIN_PASSWORD_FILE` (or `server.admin_password_file`), and needs at least 12 characters. If neither is set, Torqbit generates one in `<data directory>/admin-password` and logs only that path. Changing the password signs everyone out. After 10 failed attempts, a client has to wait up to 15 minutes; behind a proxy, all clients count as one.
 
@@ -578,7 +620,7 @@ torqbit serve --demo --data-dir ./data
 curl -H "Authorization: Bearer $TORQBIT_TOKEN" http://127.0.0.1:8081/api/v1/findings
 ```
 
-- Torqbit speaks plain HTTP. To reach the API from other machines, put a proxy with TLS in front of it and have it set `X-Forwarded-Proto`.
+- Torqbit speaks plain HTTP. To reach the interface or the API from other machines, put a proxy with TLS in front of it and have it set `X-Forwarded-Proto`.
 - While the API is on, `GET :9090/torqbit/v1/audit` is off, because it has no login. `/metrics` and `/healthz` stay.
 - Turning a rule off through the API resolves its findings. The choice is kept in the data directory, wins over rule files and also applies to `torqbit audit` with the same data directory.
 
@@ -587,13 +629,13 @@ curl -H "Authorization: Bearer $TORQBIT_TOKEN" http://127.0.0.1:8081/api/v1/find
 | Flag | Default | |
 |---|---|---|
 | `--demo` | false | Use the built-in multi-cloud dataset |
-| `--providers` | auto-detect | `k8s,aws,gcp,azure,do`. Explicit providers are scanned even when no credentials are detected (e.g. EC2 instance profiles, Azure managed identity) |
+| `--providers` | auto-detect | `k8s,aws,gcp,azure,do,litellm,vllm,github,trivy`. Explicit providers are scanned even when no credentials are detected (e.g. EC2 instance profiles, Azure managed identity) |
 | `--output` | `table` | `table`, `json` or `markdown` |
 | `--generate-patches` | false | Unified YAML diffs per workload and a `remediation.sh` with every CLI command |
 | `--patch-dir` | | Also write the patches to disk |
 | `--namespaces` | all | Limit Kubernetes namespaces |
 | `--kubeconfig` | in-cluster, then `$KUBECONFIG` | |
-| `--min-savings` | 1 | Hide findings below this USD/month |
+| `--min-savings` | 1 | Hide findings below this USD/month. Findings of AI-01, AI-03, AI-04 and CI-01 are always shown, because some are risks without a saving |
 | `--data-dir` | off | Also store findings in this directory (see [Keeping a history of findings](#keeping-a-history-of-findings)) |
 | `--fail-above` | 0 (off) | Exit with code 3 when total savings exceed this, for CI gates |
 | `--timeout` | 5m | Per-provider timeout |
@@ -672,6 +714,7 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
   - GCP: `roles/compute.viewer`, `roles/cloudsql.viewer`, `roles/monitoring.viewer`. Use Workload Identity on GKE.
   - Azure: the built-in **Reader** role on each subscription (see [Azure (auditor)](#azure-auditor)). Use Workload Identity on AKS.
   - DigitalOcean: a read-only API token in `DIGITALOCEAN_TOKEN`. Database utilization is read from each cluster's metrics endpoint, which must be reachable from Torqbit.
+  - LiteLLM: a key of a user with the role `proxy_admin_viewer`. GitHub: a fine-grained token with read access to Actions. vLLM and Trivy reports need no credentials.
 
 ---
 
@@ -705,7 +748,8 @@ internal/audit               K8s/AWS/GCP/Azure/DO/AI collectors, rules engine, c
                              demo dataset, table/markdown/JSON renderers, unified-diff patch generator
 internal/store               SQLite findings history (only with a data directory)
 api                          OpenAPI specification
-internal/api                 API server (types and routes generated by make generate)
+internal/api                 API server (types and routes generated by make generate), serves web/
+web                          web interface (React), embedded with -tags ui
 internal/auth                admin login, sessions and API tokens
 internal/ext                 extension points with open-source defaults
 internal/license             offline verification of enterprise licenses
@@ -739,13 +783,17 @@ make test         # go test -race ./...
 make lint         # golangci-lint if present, otherwise go vet + gofmt check
 make demo         # audit --demo --generate-patches
 make build        # static binary for this machine in ./bin (CGO_ENABLED=0)
+make ui           # only the web interface, into ./web/dist
+make test-ui      # its tests
 make dist         # macOS, Linux and Windows archives + checksums in ./dist
 make site         # the get.torqbit.com files in ./_site
 make docker-build # distroless/static image
 make helm-lint
 ```
 
-Requires Go 1.27+ (the current Kubernetes client libraries require it).
+Requires Go 1.27+ (the current Kubernetes client libraries require it). The web interface also requires Node.js 22.18+; running Torqbit does not.
+
+To work on the web interface, start `torqbit serve --demo --data-dir ./data`, then run `npm run dev` in `web/`. It reloads on changes and passes API requests to port 8081.
 
 ### Publishing a release
 

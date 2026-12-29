@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -71,6 +72,7 @@ type Options struct {
 	Version      string
 	Commit       string
 	Demo         bool
+	UI           fs.FS // nil = no web interface
 	Logger       *slog.Logger
 }
 
@@ -81,7 +83,7 @@ type server struct {
 
 var _ ServerInterface = (*server)(nil)
 
-// NewHandler builds the API.
+// NewHandler builds the API and the web interface.
 func NewHandler(o Options) http.Handler {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -91,7 +93,14 @@ func NewHandler(o Options) http.Handler {
 	HandlerWithOptions(s, StdHTTPServerOptions{BaseURL: basePath, BaseRouter: mux, ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		fail(w, http.StatusBadRequest, "a parameter is malformed")
 	}})
-	return s.guard(mux)
+	api, ui := s.guard(mux), uiHandler(o.UI)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		ui.ServeHTTP(w, r)
+	})
 }
 
 // guard decides whether a request may reach its handler.
@@ -305,20 +314,25 @@ func (s *server) ListResources(w http.ResponseWriter, r *http.Request, p ListRes
 	if !ok {
 		return
 	}
-	kind := ""
+	q := store.ResourceFilter{Limit: limit, Offset: offset, Flagged: p.Flagged != nil && *p.Flagged}
+	if p.Source != nil {
+		q.Source = *p.Source
+	}
 	if p.Kind != nil {
-		if kind = string(*p.Kind); !p.Kind.Valid() {
+		if q.Kind = string(*p.Kind); !p.Kind.Valid() {
 			fail(w, http.StatusBadRequest, "unknown kind")
 			return
 		}
 	}
-	rs, total, cost, err := s.Store.Resources(r.Context(), kind, limit, offset)
+	res, err := s.Store.Resources(r.Context(), q)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	out := ResourceList{Resources: []Resource{}, Total: total, TotalMonthlyCost: cost}
-	for _, x := range rs {
+	sum := res.Summary
+	out := ResourceList{Resources: []Resource{}, Total: res.Total, Summary: ResourceSummary{Resources: sum.Resources, MonthlyCost: sum.MonthlyCost,
+		Flagged: sum.Flagged, SavingMonth: sum.Saving, Sources: sum.Sources}}
+	for _, x := range res.Resources {
 		out.Resources = append(out.Resources, Resource{Tags: x.Tags, MonthlyCost: x.MonthlyCost, LastSeen: x.LastSeen, Metrics: x.Metrics, OpenFindings: x.OpenFindings,
 			Resource: ResourceRef{Id: x.Key, Kind: ResourceKind(x.Kind), Type: x.Type, ExternalId: x.ID, Name: x.Name, Source: x.Source,
 				Account: x.Account, Region: x.Region, Namespace: x.Namespace, Owner: x.Owner, Team: x.Team}})

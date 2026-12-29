@@ -1,0 +1,54 @@
+{
+ "results": [
+  {
+   "date": "2026-12-02",
+   "metrics": {},
+   "breakdown": {
+    "models": {
+     "openai/gpt-4o": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "a3e690053061793bb12ad4c32aace5856f57f1694d3608df1379d240ce1bbc5b": {
+        "metrics": {
+         "spend": 150,
+         "prompt_tokens": 60000000,
+         "completion_tokens": 0,
+         "cache_read_input_tokens": 1000000,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 60000000,
+         "successful_requests": 10000,
+         "failed_requests": 1,
+         "api_requests": 10001
+        },
+        "metadata": {}
+       },
+       "a4d26868017c0ccffe2efe50944ef4211834660cca834c6e9f86dec6a88246fa": {
+        "metrics": {
+         "spend": 40,
+         "prompt_tokens": 1000000,
+         "completion_tokens": 3700000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 4700000,
+         "successful_requests": 5000,
+         "failed_requests": 1,
+         "api_requests": 5001
+        },
+        "metadata": {}
+       }
+      }
+     }
+    },
+    "entities": {},
+    "api_keys": {},
+    "providers": {}
+   }
+  }
+ ],
+ "metadata": {
+  "page": 1,
+  "total_pages": 2,
+  "has_more": true
+ }
+}

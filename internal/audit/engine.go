@@ -34,7 +34,7 @@ type Engine struct {
 
 // evaluator is the algorithm behind a rule.
 type evaluator struct {
-	kind Kind
+	kinds []Kind
 	// params and vars are what the algorithm reads from the rule and offers
 	// to fix templates, so mistakes surface at startup and not mid-scan.
 	params []string
@@ -43,16 +43,21 @@ type evaluator struct {
 }
 
 var evaluators = map[string]evaluator{
-	"vm-idle": {KindVM, []string{"avg_cpu_below_pct", "one_step_p95_below_pct", "one_step_busiest_below_pct",
+	"vm-idle": {[]Kind{KindVM}, []string{"avg_cpu_below_pct", "one_step_p95_below_pct", "one_step_busiest_below_pct",
 		"two_step_avg_below_pct", "two_step_p95_below_pct", "two_step_busiest_below_pct"},
 		[]string{"id", "name", "account", "region", "group", "current", "recommended"}, evalVMs},
-	"volume-orphaned": {KindVolume, nil, []string{"id", "name", "account", "region", "group"}, evalVolumes},
-	"database-idle": {KindDatabase, []string{"avg_cpu_below_pct", "busiest_hour_below_pct"},
+	"volume-orphaned": {[]Kind{KindVolume}, nil, []string{"id", "name", "account", "region", "group"}, evalVolumes},
+	"database-idle": {[]Kind{KindDatabase}, []string{"avg_cpu_below_pct", "busiest_hour_below_pct"},
 		[]string{"id", "account", "region", "group", "server", "database", "service", "tier", "nodes", "current", "recommended", "restart_days", "date"}, evalDatabases},
-	"container-oversized": {KindContainer, []string{"headroom_pct", "min_reduction_pct", "min_cpu_millicores", "min_memory_mib"},
+	"container-oversized": {[]Kind{KindContainer}, []string{"headroom_pct", "min_reduction_pct", "min_cpu_millicores", "min_memory_mib"},
 		[]string{"namespace", "kind", "owner_kind", "name", "pod", "container", "cpu", "memory"}, evalContainers},
-	"node-idle":          {KindNode, []string{"low_request_pct", "low_usage_pct", "target_fill_pct"}, []string{"name"}, evalNodes},
-	"ai-model-oversized": {KindAIUsage, []string{"min_requests", "max_avg_completion_tokens"}, []string{"team", "model", "recommended"}, evalAIUsage},
+	"node-idle":          {[]Kind{KindNode}, []string{"low_request_pct", "low_usage_pct", "target_fill_pct"}, []string{"name"}, evalNodes},
+	"ai-model-oversized": {[]Kind{KindAIUsage}, []string{"min_requests", "max_avg_completion_tokens"}, []string{"team", "model", "recommended"}, evalAIUsage},
+	"ai-uncached": {[]Kind{KindAIUsage, KindAIModel}, []string{"min_requests", "min_avg_prompt_tokens", "max_cached_pct", "repeated_share_pct", "cached_discount_pct"},
+		[]string{"model"}, evalUncached},
+	"ai-key-budget":    {[]Kind{KindAIKey}, []string{"min_monthly_spend_usd", "budget_headroom_pct"}, []string{"name", "url", "body", "budget"}, evalKeyBudget},
+	"ai-agent-outlier": {[]Kind{KindAIKey}, []string{"min_monthly_spend_usd", "times_median", "min_keys"}, []string{"name", "url", "body", "budget"}, evalAgentOutlier},
+	"ci-flaky-job":     {[]Kind{KindCIJob}, []string{"min_flaky_runs"}, []string{"repository", "workflow", "job", "run", "attempt"}, evalFlakyJobs},
 }
 
 // LoadBuiltinRules returns a fresh copy of the embedded rules.
@@ -146,7 +151,11 @@ func (e *Engine) Evaluate(rs []*Resource) []WasteFinding {
 			continue
 		}
 		ev := evaluators[rule.Evaluator]
-		fs := ev.eval(e, rule, byKind[ev.kind])
+		var of []*Resource
+		for _, k := range ev.kinds {
+			of = append(of, byKind[k]...)
+		}
+		fs := ev.eval(e, rule, of)
 		for i := range fs {
 			fs[i].RuleID, fs[i].RuleTitle = rule.ID, rule.Title
 			if rule.Severity != rules.SeverityAuto {

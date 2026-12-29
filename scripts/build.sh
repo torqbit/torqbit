@@ -11,6 +11,8 @@
 # The release workflow builds each target in its own parallel job with
 # CHECKSUMS=0, merges the archives into one dist/, then runs --checksums.
 #
+# The web interface must be built first (`make ui`); `make dist` does both.
+#
 # Output (in dist/, or $DIST_DIR):
 #   torqbit_<version>_darwin_amd64.tar.gz   torqbit_<version>_darwin_arm64.tar.gz
 #   torqbit_<version>_linux_amd64.tar.gz    torqbit_<version>_linux_arm64.tar.gz
@@ -71,6 +73,7 @@ if $only_checksums; then
 fi
 
 command -v go >/dev/null || die "go is not installed"
+[ -f web/dist/index.html ] || die "the web interface is not built; run: make ui"
 command -v zip >/dev/null || die "zip is required for the Windows archives"
 
 # Archive entries owned by root with a stable order, whichever tar this is.
@@ -98,7 +101,7 @@ for target in $TARGETS; do
   mkdir -p "$stage"
   printf '  %-15s ' "$os/$arch"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-    go build -trimpath -ldflags "$LDFLAGS" -o "$stage/$exe" "$PKG"
+    go build -tags ui -trimpath -ldflags "$LDFLAGS" -o "$stage/$exe" "$PKG"
   cp README.md quotas.yaml "$stage/"
   if [ -f LICENSE ]; then cp LICENSE "$stage/"; fi
 

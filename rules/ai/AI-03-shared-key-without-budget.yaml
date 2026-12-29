@@ -1,0 +1,19 @@
+id: AI-03
+area: ai
+severity: medium
+title: Shared key without a budget
+description: >-
+  An API key that no single person owns can spend without limit. A leaked key
+  or a job in a loop is then only noticed on the invoice.
+evaluator: ai-key-budget
+trigger:
+  text: A LiteLLM key without an owner spent at least ${{.min_monthly_spend_usd}} in 30 days, and neither the key nor its team has a budget.
+  params:
+    min_monthly_spend_usd: 10
+    budget_headroom_pct: 50
+savings: None. This is a risk, not waste. The suggested budget is the current spend with some headroom (budget_headroom_pct).
+fixes:
+  budget:
+    action: Give the key {{.name}} a budget of ${{.budget}} for 30 days. This needs a LiteLLM admin key, which Torqbit does not have.
+    command: |-
+      curl -X POST {{quote .url}} -H "Authorization: Bearer $LITELLM_ADMIN_KEY" -H 'Content-Type: application/json' -d {{quote .body}}

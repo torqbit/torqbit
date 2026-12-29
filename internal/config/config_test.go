@@ -177,3 +177,28 @@ func TestServerListen(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceValidation(t *testing.T) {
+	t.Setenv("LITELLM_API_KEY", "from-env")
+	t.Setenv("GITHUB_TOKEN", "gh-env")
+	load := func(yaml string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "q.yaml")
+		if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p, true)
+	}
+	c, err := load("audit: {litellm: {url: 'http://litellm:4000'}, vllm: {endpoints: ['http://a:8000/base']}, github: {repositories: [acme/shop.js]}, trivy: {reports: /r}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Audit.LiteLLM.APIKey != "from-env" || c.Audit.GitHub.Token != "gh-env" {
+		t.Error("secrets were not read from the environment")
+	}
+	for _, bad := range []string{"litellm: {url: litellm:4000}", "litellm: {url: 'http://u:hunter2@h'}", "vllm: {endpoints: ['']}", "github: {url: 'ftp://x'}",
+		"github: {repositories: [shop]}", "github: {repositories: [a/b/c]}", "github: {repositories: [a/..]}", "github: {repositories: ['a/b?x']}", "trivvy: {}"} {
+		if _, err := load("audit: {" + bad + "}"); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}

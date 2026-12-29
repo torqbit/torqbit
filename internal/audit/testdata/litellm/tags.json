@@ -1,0 +1,204 @@
+{
+ "results": [
+  {
+   "date": "2026-12-02",
+   "metrics": {},
+   "breakdown": {
+    "models": {},
+    "entities": {
+     "User-Agent: claude-cli": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "0388fb626ca89a127847443989334b8c29e17567bc03a7a2ed13effca701a4a1": {
+        "metrics": {
+         "spend": 50,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "ab6d169a59c9437d7c28350b0bee04d7c94863cacd7638659ad2c36d8541b3c2": {
+        "metrics": {
+         "spend": 60,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "187132e36bb1a427eff3a9ecda4286def61350d1f2f59ba52ade08148ee0473b": {
+        "metrics": {
+         "spend": 70,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "e1a882c1e76950d39fa0dadcadb4d359317b4ca8484adf84c84bb4e188b12036": {
+        "metrics": {
+         "spend": 80,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "User-Agent: claude-cli/2.0.1 (external, cli)": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "0388fb626ca89a127847443989334b8c29e17567bc03a7a2ed13effca701a4a1": {
+        "metrics": {
+         "spend": 50,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "ab6d169a59c9437d7c28350b0bee04d7c94863cacd7638659ad2c36d8541b3c2": {
+        "metrics": {
+         "spend": 60,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "187132e36bb1a427eff3a9ecda4286def61350d1f2f59ba52ade08148ee0473b": {
+        "metrics": {
+         "spend": 70,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       },
+       "e1a882c1e76950d39fa0dadcadb4d359317b4ca8484adf84c84bb4e188b12036": {
+        "metrics": {
+         "spend": 80,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "User-Agent: codex_cli_rs": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "0e7e7a6f6afa12b00c5045222aee3ba9dd637a6132d81f8384706b3901eb3bbb": {
+        "metrics": {
+         "spend": 700,
+         "prompt_tokens": 1000,
+         "completion_tokens": 1000,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2000,
+         "successful_requests": 10,
+         "failed_requests": 1,
+         "api_requests": 11
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "User-Agent: python-requests": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "0388fb626ca89a127847443989334b8c29e17567bc03a7a2ed13effca701a4a1": {
+        "metrics": {
+         "spend": 9000,
+         "prompt_tokens": 1,
+         "completion_tokens": 1,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2,
+         "successful_requests": 1,
+         "failed_requests": 1,
+         "api_requests": 2
+        },
+        "metadata": {}
+       }
+      }
+     },
+     "prod": {
+      "metrics": {},
+      "metadata": {},
+      "api_key_breakdown": {
+       "ab6d169a59c9437d7c28350b0bee04d7c94863cacd7638659ad2c36d8541b3c2": {
+        "metrics": {
+         "spend": 9000,
+         "prompt_tokens": 1,
+         "completion_tokens": 1,
+         "cache_read_input_tokens": 0,
+         "cache_creation_input_tokens": 0,
+         "total_tokens": 2,
+         "successful_requests": 1,
+         "failed_requests": 1,
+         "api_requests": 2
+        },
+        "metadata": {}
+       }
+      }
+     }
+    },
+    "api_keys": {},
+    "providers": {}
+   }
+  }
+ ],
+ "metadata": {
+  "page": 1,
+  "total_pages": 1,
+  "has_more": false
+ }
+}

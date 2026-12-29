@@ -40,24 +40,36 @@ func (e FindingStatus) Valid() bool {
 
 // Defines values for ResourceKind.
 const (
-	AiUsage   ResourceKind = "ai-usage"
-	Container ResourceKind = "container"
-	Database  ResourceKind = "database"
-	Node      ResourceKind = "node"
-	Vm        ResourceKind = "vm"
-	Volume    ResourceKind = "volume"
+	AiKey        ResourceKind = "ai-key"
+	AiModel      ResourceKind = "ai-model"
+	AiUsage      ResourceKind = "ai-usage"
+	CiJob        ResourceKind = "ci-job"
+	Container    ResourceKind = "container"
+	Database     ResourceKind = "database"
+	Node         ResourceKind = "node"
+	SecurityScan ResourceKind = "security-scan"
+	Vm           ResourceKind = "vm"
+	Volume       ResourceKind = "volume"
 )
 
 // Valid indicates whether the value is a known member of the ResourceKind enum.
 func (e ResourceKind) Valid() bool {
 	switch e {
+	case AiKey:
+		return true
+	case AiModel:
+		return true
 	case AiUsage:
+		return true
+	case CiJob:
 		return true
 	case Container:
 		return true
 	case Database:
 		return true
 	case Node:
+		return true
+	case SecurityScan:
 		return true
 	case Vm:
 		return true
@@ -195,9 +207,13 @@ type ResourceKind string
 
 // ResourceList defines model for ResourceList.
 type ResourceList struct {
-	Resources        []Resource `json:"resources"`
-	Total            int        `json:"total"`
-	TotalMonthlyCost float64    `json:"total_monthly_cost"`
+	Resources []Resource `json:"resources"`
+
+	// Summary Everything of the requested kind, whatever the other filters are.
+	Summary ResourceSummary `json:"summary"`
+
+	// Total Matching resources on all pages.
+	Total int `json:"total"`
 }
 
 // ResourceRef defines model for ResourceRef.
@@ -213,6 +229,20 @@ type ResourceRef struct {
 	Source     string       `json:"source"`
 	Team       string       `json:"team"`
 	Type       string       `json:"type"`
+}
+
+// ResourceSummary Everything of the requested kind, whatever the other filters are.
+type ResourceSummary struct {
+	// Flagged Resources with open findings.
+	Flagged     int     `json:"flagged"`
+	MonthlyCost float64 `json:"monthly_cost"`
+	Resources   int     `json:"resources"`
+
+	// SavingMonth Estimated saving of their open findings.
+	SavingMonth float64 `json:"saving_month"`
+
+	// Sources Sources that have such resources.
+	Sources []string `json:"sources"`
 }
 
 // Rule defines model for Rule.
@@ -333,9 +363,15 @@ type ListFindingsParams struct {
 
 // ListResourcesParams defines parameters for ListResources.
 type ListResourcesParams struct {
-	Kind   *ResourceKind `form:"kind,omitempty" json:"kind,omitempty"`
-	Limit  *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
-	Offset *Offset       `form:"offset,omitempty" json:"offset,omitempty"`
+	Kind *ResourceKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Source Source id.
+	Source *string `form:"source,omitempty" json:"source,omitempty"`
+
+	// Flagged Only resources with open findings.
+	Flagged *bool   `form:"flagged,omitempty" json:"flagged,omitempty"`
+	Limit   *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset  *Offset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // SnoozeFindingJSONRequestBody defines body for SnoozeFinding for application/json ContentType.
@@ -648,6 +684,32 @@ func (siw *ServerInterfaceWrapper) ListResources(w http.ResponseWriter, r *http.
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "flagged" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "flagged", r.URL.Query(), &params.Flagged, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "flagged"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "flagged", Err: err})
 		}
 		return
 	}

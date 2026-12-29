@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/torqbit/torqbit/internal/rules"
@@ -29,20 +30,58 @@ const openCond = `(f.status = 'open' OR (f.status = 'snoozed' AND f.snoozed_unti
 // current leaves out resources that the latest complete scan did not see.
 const currentCond = `(s.status <> 'ok' OR r.last_seen >= s.last_scan_at)`
 
-// Resources lists resources of a kind ("" = all), most expensive first, and
-// the number and cost of all that match.
-func (s *Store) Resources(ctx context.Context, kind string, limit, offset int) (out []Resource, total int, cost float64, err error) {
-	const from = ` FROM resource r JOIN source s ON s.id = r.source_id WHERE (?2 = '' OR r.kind = ?2) AND ` + currentCond
+// ResourceFilter selects resources. Empty fields match everything.
+type ResourceFilter struct {
+	Kind, Source  string
+	Flagged       bool // only with open findings
+	Limit, Offset int
+}
+
+// ResourcePage is part of a list of resources.
+type ResourcePage struct {
+	Resources []Resource
+	Total     int // matching the whole filter
+	Summary   ResourceSummary
+}
+
+// ResourceSummary covers everything of the requested kind.
+type ResourceSummary struct {
+	Resources   int
+	MonthlyCost float64
+	Flagged     int
+	Saving      float64
+	Sources     []string
+}
+
+// Resources returns matching resources, most expensive first.
+func (s *Store) Resources(ctx context.Context, q ResourceFilter) (p ResourcePage, err error) {
+	const (
+		flagged = `EXISTS (SELECT 1 FROM finding f WHERE f.resource_id = r.id AND ` + openCond + `)`
+		ofKind  = ` FROM resource r JOIN source s ON s.id = r.source_id WHERE (?2 = '' OR r.kind = ?2) AND ` + currentCond
+		from    = ofKind + ` AND (?3 = '' OR r.source_id = ?3) AND (NOT ?4 OR ` + flagged + `)`
+	)
 	now := s.now().Unix()
-	if err = s.db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(r.monthly_cost), 0) + 0 * ?1`+from, now, kind).Scan(&total, &cost); err != nil {
-		return nil, 0, 0, err
+	var sources string
+	if err = s.db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(r.monthly_cost), 0), COALESCE(sum(`+flagged+`), 0),
+		COALESCE(sum((SELECT COALESCE(sum(f.est_saving_month), 0) FROM finding f WHERE f.resource_id = r.id AND `+openCond+`)), 0),
+		json_group_array(DISTINCT r.source_id)`+ofKind, now, q.Kind).
+		Scan(&p.Summary.Resources, &p.Summary.MonthlyCost, &p.Summary.Flagged, &p.Summary.Saving, &sources); err != nil {
+		return p, err
+	}
+	if err = json.Unmarshal([]byte(sources), &p.Summary.Sources); err != nil {
+		return p, err
+	}
+	slices.Sort(p.Summary.Sources)
+	p.Summary.MonthlyCost, p.Summary.Saving = cents(p.Summary.MonthlyCost), cents(p.Summary.Saving)
+	if err = s.db.QueryRowContext(ctx, `SELECT count(*) + 0 * ?1`+from, now, q.Kind, q.Source, q.Flagged).Scan(&p.Total); err != nil {
+		return p, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.source_id, r.kind, r.type, r.external_id, r.name, r.account, r.region, r.namespace, r.owner, r.team, r.tags, r.monthly_cost, r.last_seen,
 		(SELECT json_group_object(m.name, m.value) FROM metric_daily m WHERE m.resource_id = r.id AND m.day = (SELECT max(day) FROM metric_daily WHERE resource_id = r.id)),
 		(SELECT json_group_array(f.id) FROM finding f WHERE f.resource_id = r.id AND `+openCond+`)`+from+`
-		ORDER BY r.monthly_cost DESC, r.id LIMIT ?3 OFFSET ?4`, now, kind, limit, offset)
+		ORDER BY r.monthly_cost DESC, r.name, r.id LIMIT ?5 OFFSET ?6`, now, q.Kind, q.Source, q.Flagged, q.Limit, q.Offset)
 	if err != nil {
-		return nil, 0, 0, err
+		return p, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -50,15 +89,15 @@ func (s *Store) Resources(ctx context.Context, kind string, limit, offset int) (
 		var tags, metrics, findings string
 		var seen int64
 		if err := rows.Scan(&r.Key, &r.Source, &r.Kind, &r.Type, &r.ID, &r.Name, &r.Account, &r.Region, &r.Namespace, &r.Owner, &r.Team, &tags, &r.MonthlyCost, &seen, &metrics, &findings); err != nil {
-			return nil, 0, 0, err
+			return p, err
 		}
 		r.LastSeen = time.Unix(seen, 0).UTC()
 		if err := errors.Join(json.Unmarshal([]byte(tags), &r.Tags), json.Unmarshal([]byte(metrics), &r.Metrics), json.Unmarshal([]byte(findings), &r.OpenFindings)); err != nil {
-			return nil, 0, 0, err
+			return p, err
 		}
-		out = append(out, r)
+		p.Resources = append(p.Resources, r)
 	}
-	return out, total, cents(cost), rows.Err()
+	return p, rows.Err()
 }
 
 // Source is a provider and its latest scan.

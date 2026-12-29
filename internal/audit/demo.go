@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"time"
 
@@ -23,6 +24,17 @@ func DemoCollectors() []Collector {
 	}
 }
 
+// DemoSourceCollectors returns demo data of the sources that have to be
+// configured. Only the web interface shows it.
+func DemoSourceCollectors() []Collector {
+	return []Collector{
+		demoCollector{ProviderLiteLLM, demoLiteLLM},
+		demoCollector{ProviderVLLM, demoVLLM},
+		demoCollector{ProviderGitHub, demoGitHub},
+		demoCollector{ProviderTrivy, demoTrivy},
+	}
+}
+
 type demoCollector struct {
 	p  Provider
 	fn func() []*Resource
@@ -33,7 +45,7 @@ func (d demoCollector) Detect() (bool, string)                     { return true
 func (d demoCollector) Metrics(context.Context, []*Resource) error { return nil }
 func (d demoCollector) Discover(context.Context) (*Inventory, error) {
 	inv := &Inventory{Resources: d.fn()}
-	for _, k := range []Kind{KindVM, KindVolume, KindDatabase, KindContainer, KindNode, KindAIUsage} {
+	for _, k := range []Kind{KindVM, KindVolume, KindDatabase, KindContainer, KindNode, KindAIUsage, KindAIModel, KindAIKey, KindCIJob, KindSecurityScan} {
 		inv.Scopes = append(inv.Scopes, Scope{Kind: k})
 	}
 	return inv, nil
@@ -182,5 +194,67 @@ func demoAzure() []*Resource {
 			SKU: "GP_Gen5", Tier: "GeneralPurpose", VCores: 8}).setUsage(0.4, 1.2, 0, true),
 		disk("rg-legacy", "vm-build-agent-01_DataDisk_0", "Premium_LRS", 1024, 88),
 		disk("rg-analytics", "sqlvm-old-logs", "StandardSSD_LRS", 512, 203),
+	}
+}
+
+func demoLiteLLM() []*Resource {
+	const gateway = "litellm.internal"
+	hash := func(name string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte("demo "+name))) }
+	var out []*Resource
+	for _, k := range []struct {
+		name, team, owner string
+		budget            bool
+		agent             float64
+		usage             AIUsageStat
+	}{
+		{"contracts-rag", "legal-tech", "", true, 0, AIUsageStat{Model: "claude-sonnet-4", Requests: 48_200, PromptTokens: 457_900_000, CompletionTokens: 19_300_000, CachedTokens: 9_100_000, CostUSD: 1663.20}},
+		{"ci-shared", "platform", "", false, 0, AIUsageStat{Model: "gpt-4.1-mini", Requests: 21_400, PromptTokens: 38_500_000, CompletionTokens: 9_600_000, CachedTokens: 21_000_000, CostUSD: 24.46}},
+		{"notebooks", "data-science", "", false, 0, AIUsageStat{Model: "gpt-4o", Requests: 9_800, PromptTokens: 16_700_000, CompletionTokens: 6_100_000, CachedTokens: 2_400_000, CostUSD: 99.75}},
+		{"dev-amara", "web", "amara", true, 118.40, AIUsageStat{Model: "claude-sonnet-4", Requests: 5_100, PromptTokens: 201_000_000, CompletionTokens: 2_300_000, CachedTokens: 189_000_000, CostUSD: 127.20}},
+		{"dev-bruno", "web", "bruno", true, 96.10, AIUsageStat{Model: "claude-sonnet-4", Requests: 4_300, PromptTokens: 164_000_000, CompletionTokens: 1_900_000, CachedTokens: 155_000_000, CostUSD: 102.00}},
+		{"dev-chen", "payments", "chen", true, 141.75, AIUsageStat{Model: "claude-sonnet-4", Requests: 6_200, PromptTokens: 248_000_000, CompletionTokens: 2_700_000, CachedTokens: 235_000_000, CostUSD: 150.00}},
+		{"dev-dalia", "payments", "dalia", true, 87.30, AIUsageStat{Model: "claude-sonnet-4", Requests: 3_700, PromptTokens: 149_000_000, CompletionTokens: 1_700_000, CachedTokens: 141_000_000, CostUSD: 91.80}},
+		{"dev-emeka", "platform", "emeka", true, 934.60, AIUsageStat{Model: "claude-sonnet-4", Requests: 38_900, PromptTokens: 1_590_000_000, CompletionTokens: 16_900_000, CachedTokens: 1_502_000_000, CostUSD: 968.10}},
+	} {
+		h := hash(k.name)
+		k.usage.Team = k.team
+		out = append(out, aiKey(gateway, h, k.name, k.team, k.owner, AIKeySpec{Shared: k.owner == "", HasBudget: k.budget, SpendUSD: k.usage.CostUSD, AgentUSD: k.agent, GatewayURL: "https://" + gateway}),
+			keyUsage(gateway, h, k.name, k.team, k.owner, k.usage))
+	}
+	return out
+}
+
+func demoVLLM() []*Resource {
+	return []*Resource{
+		servedModel("vllm-chat.ml:8000", "llama-3.3-70b-instruct", map[string]float64{"requests": 182_000, "prompt_tokens": 611_000_000, "completion_tokens": 58_000_000,
+			"prefix_cache_queries": 0, "prefix_cache_hits": 0, "requests_running": 6, "requests_waiting": 2, "kv_cache_used": 0.71}),
+		servedModel("vllm-code.ml:8000", "qwen2.5-coder-32b", map[string]float64{"requests": 64_000, "prompt_tokens": 292_000_000, "completion_tokens": 21_000_000,
+			"prefix_cache_queries": 292_000_000, "prefix_cache_hits": 201_000_000, "requests_running": 2, "requests_waiting": 0, "kv_cache_used": 0.38}),
+	}
+}
+
+func demoGitHub() []*Resource {
+	job := func(repo, file, workflow, name string, monthly, wasted float64, runs, failures, flaky, minutes, wastedMin float64) *Resource {
+		return ciJob(".github/workflows/"+file+"/"+name, name, CIJobSpec{Repository: repo, Workflow: workflow, FlakyRun: 18_402_771_935, FlakyAttempt: 1, WastedUSD: wasted}, monthly,
+			map[string]float64{"job_runs": runs, "job_failures": failures, "flaky_runs": flaky, "job_minutes": minutes, "wasted_minutes": wastedMin})
+	}
+	return []*Resource{
+		job("acme/shop", "ci.yml", "CI", "e2e (chromium)", 98.26, 14.08, 268, 47, 31, 7_536, 1_080),
+		job("acme/shop", "ci.yml", "CI", "unit", 13.98, 0, 241, 9, 0, 1_072, 0),
+		job("acme/ios-app", "build.yml", "Build", "ui-tests", 389.70, 37.99, 112, 19, 8, 2_891, 282),
+		job("acme/payments", "ci.yml", "CI", "integration", 41.72, 0.86, 160, 6, 2, 3_200, 66),
+	}
+}
+
+func demoTrivy() []*Resource {
+	scan := func(image string, critical, high, medium, low, fixable, misconfigurations, secrets, age float64) *Resource {
+		return &Resource{Kind: KindSecurityScan, Provider: ProviderTrivy, Type: "container_image", ID: image, Name: image, findingID: "trivy/" + image,
+			Metrics: map[string]float64{"critical": critical, "high": high, "medium": medium, "low": low, "fixable": fixable,
+				"misconfigurations": misconfigurations, "secrets": secrets, "report_age_days": age}}
+	}
+	return []*Resource{
+		scan("registry.acme.dev/shop/checkout-api:4.18.2", 0, 3, 21, 48, 2, 1, 0, 1),
+		scan("registry.acme.dev/legacy/billing-batch:2.0.7", 6, 41, 133, 212, 38, 3, 1, 1),
+		scan("registry.acme.dev/ml/embedding-svc:1.9.0", 1, 12, 60, 95, 9, 0, 0, 6),
 	}
 }

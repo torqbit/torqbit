@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,6 +39,7 @@ import (
 	"github.com/torqbit/torqbit/internal/store"
 	"github.com/torqbit/torqbit/internal/telemetry"
 	builtinrules "github.com/torqbit/torqbit/rules"
+	"github.com/torqbit/torqbit/web"
 )
 
 // Set via -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
@@ -167,7 +169,7 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var c common
 	c.register(fs, "warn")
 	demo := fs.Bool("demo", false, "use a realistic built-in dataset instead of live APIs")
-	providers := fs.String("providers", "", "comma-separated providers: k8s,aws,gcp,azure,do (default: auto-detect credentials)")
+	providers := fs.String("providers", "", "comma-separated providers: k8s,aws,gcp,azure,do,litellm,vllm,github,trivy (default: auto-detect credentials)")
 	output := fs.String("output", "table", "output format: table, json or markdown")
 	patches := fs.Bool("generate-patches", false, "include unified YAML diffs for Kubernetes and CLI commands for clouds")
 	patchDir := fs.String("patch-dir", "", "also write patches and remediation.sh into this directory")
@@ -321,6 +323,14 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, e
 	all := len(names) == 0
 	if all {
 		names = []string{"k8s", "aws", "gcp", "azure", "do"}
+		// Reports list these only once they are configured.
+		for n, on := range map[string]bool{"litellm": cfg.Audit.LiteLLM.URL != "", "vllm": len(cfg.Audit.VLLM.Endpoints) > 0,
+			"github": len(cfg.Audit.GitHub.Repositories) > 0, "trivy": cfg.Audit.Trivy.Reports != ""} {
+			if on {
+				names = append(names, n)
+			}
+		}
+		slices.Sort(names[5:])
 		if ai != nil {
 			names = append(names, "ai")
 		}
@@ -351,10 +361,18 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, e
 			add(audit.NewAzureScanner(cfg.Audit, log))
 		case "do":
 			add(audit.NewDOScanner(cfg.Audit, log))
+		case "litellm":
+			add(audit.NewLiteLLMCollector(cfg.Audit, log))
+		case "vllm":
+			add(audit.NewVLLMCollector(cfg.Audit))
+		case "github":
+			add(audit.NewGitHubCollector(cfg.Audit, log))
+		case "trivy":
+			add(audit.NewTrivyCollector(cfg.Audit))
 		case "ai":
 			add(audit.NewAICollector(ai))
 		default:
-			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do)", n)
+			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do, litellm, vllm, github, trivy)", n)
 		}
 	}
 	return out, nil
@@ -491,7 +509,7 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 			return err
 		}
 		rt.api = api.NewHandler(api.Options{Store: rt.store, Auth: signIn, Rules: rt.engine.Rules(), LookbackDays: rt.engine.LookbackDays(),
-			Extensions: ext.Defaults(), Version: version, Commit: commit, Demo: rt.demo, Logger: rt.log})
+			Extensions: ext.Defaults(), Version: version, Commit: commit, Demo: rt.demo, UI: web.Files(), Logger: rt.log})
 	}
 	rt.license = license.Open(rt.cfg.Server.LicenseFile, rt.log)
 	return rt.serve(ctx, true)
@@ -595,6 +613,11 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 	explicit := len(rt.cfg.Audit.Providers) > 0
 	if rt.demo {
 		scanners = demoScanners(rt.engine)
+		if rt.api != nil { // the command-line demo report stays as it is
+			for _, c := range audit.DemoSourceCollectors() {
+				scanners = append(scanners, audit.NewScanner(c, rt.engine))
+			}
+		}
 	} else {
 		names := rt.cfg.Audit.Providers
 		if explicit {

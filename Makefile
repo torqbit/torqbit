@@ -9,17 +9,29 @@ LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.da
 
 GET_DOMAIN ?= get.torqbit.com
 
-.PHONY: all build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
+.PHONY: all ui test-ui build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
 
 all: lint test build ## Lint, test and build
 
-build: ## Build a static binary for this machine into ./bin
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/torqbit
+ui: web/node_modules/.package-lock.json ## Build the web interface into web/dist (needs Node.js 22.18+)
+	cd web && npm run build
 
-dist: ## Cross-compile macOS, Linux and Windows archives + checksums into ./dist
+web/node_modules/.package-lock.json: web/package.json web/package-lock.json
+	@command -v npm >/dev/null || (echo "Node.js 22.18+ is required for the web interface; 'go build ./cmd/torqbit' builds without it"; exit 1)
+	cd web && npm ci --include=dev --no-fund --no-audit
+	@touch $@
+
+test-ui: ui ## Test the web interface and that it is embedded
+	cd web && npm test
+	go test -tags ui -count=1 ./web
+
+build: ui ## Build a static binary for this machine into ./bin
+	CGO_ENABLED=0 go build -tags ui -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/torqbit
+
+dist: ui ## Cross-compile macOS, Linux and Windows archives + checksums into ./dist
 	VERSION=$(VERSION) COMMIT=$(COMMIT) DATE=$(DATE) scripts/build.sh
 
-release: ## Build and publish a GitHub release: make release VERSION=v1.2.0
+release: ui ## Build and publish a GitHub release: make release VERSION=v1.2.0
 	@case "$(VERSION)" in v[0-9]*) ;; *) echo "usage: make release VERSION=v1.2.0"; exit 1 ;; esac
 	@test -z "$$(git status --porcelain)" || (echo "working tree is not clean; commit first"; exit 1)
 	@command -v gh >/dev/null || (echo "the GitHub CLI (gh) is required"; exit 1)
@@ -83,7 +95,7 @@ helm-lint: ## Lint the Helm chart
 	helm lint deploy/helm/torqbit
 
 clean: ## Remove build output
-	rm -rf bin dist _site coverage.out coverage.html
+	rm -rf bin dist web/dist _site coverage.out coverage.html
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'

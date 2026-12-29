@@ -1,0 +1,6 @@
+{
+ "SchemaVersion": 2,
+ "CreatedAt": "2026-12-28T08:00:00Z",
+ "ArtifactName": "acme/web:7",
+ "ArtifactType": "container_image"
+}

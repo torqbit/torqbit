@@ -111,7 +111,9 @@ New: `web/` (source, self-hosted Geist and Fragment Mono with their license file
 ### Phase 5: collectors and detections
 New collectors, each with fixtures: LiteLLM, vLLM, GitHub Actions, Trivy report. Then AI-01, AI-03, AI-04 and CI-01.
 - **CLOUD-02 is already covered** by the unattached-volume checks on AWS, GCP, Azure and DigitalOcean. It becomes the id of that rule.
-- **AI-01 has no input today.** Gateway events carry token counts but nothing about prompt prefixes. Detecting repeats needs a salted hash of the prefix, held in memory only, or cached-token counts from LiteLLM. I will confirm LiteLLM's fields against its documentation first.
+- **AI-01 has no input today.** Gateway events carry token counts but nothing about prompt prefixes. Detecting repeats needs a salted hash of the prefix, held in memory only, or cached-token counts from LiteLLM. I will confirm LiteLLM's fields against its documentation first. *Outcome:* LiteLLM reports cached and total prompt tokens per key and model, so AI-01 uses those and stores no hashes. The repeated share is an assumption and a rule parameter. On vLLM the rule fires only when prefix caching is off.
+- **New sources are off until configured** under `audit:`. A `GITHUB_TOKEN` in the environment alone changes nothing. Findings of the new rules ignore `min_monthly_savings_usd`, because AI-03 and AI-04 have no saving. `audit --demo` is unchanged; only `serve --demo` with the web interface shows the new sources.
+- **Trivy has no rule** in the plan, so its reports are inventory only.
 
 ### Phase 6: Helm, metrics, docs
 Changed: `deploy/helm/torqbit/**`, `internal/telemetry/prometheus.go`, `README.md`. New: `docs/rules.md`, `docs/integrations.md`, `docs/data-and-auth.md`.

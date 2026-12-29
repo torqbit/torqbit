@@ -324,7 +324,8 @@ func TestResourcesAndSources(t *testing.T) {
 	f.login()
 	var l ResourceList
 	f.want(f.do("GET", "/resources?kind=vm", ""), 200, &l)
-	if l.Total == 0 || l.TotalMonthlyCost <= 0 {
+	if l.Total == 0 || l.Summary.Resources != l.Total || l.Summary.MonthlyCost <= 0 || l.Summary.Flagged != l.Total || l.Summary.SavingMonth <= 0 ||
+		strings.Join(l.Summary.Sources, " ") != "aws azure do gcp" {
 		t.Fatalf("%+v", l)
 	}
 	for _, r := range l.Resources {
@@ -335,6 +336,15 @@ func TestResourcesAndSources(t *testing.T) {
 	var all ResourceList
 	f.want(f.do("GET", "/resources?limit=500", ""), 200, &all)
 	f.want(f.do("GET", "/resources?kind=nope", ""), 400, nil)
+	f.want(f.do("GET", "/resources?flagged=maybe", ""), 400, nil)
+	f.want(f.do("GET", "/resources?kind=vm&source=aws&limit=1", ""), 200, &l)
+	if l.Total != 3 || len(l.Resources) != 1 || l.Resources[0].Resource.Source != "aws" || l.Summary.Resources <= 3 {
+		t.Errorf("filtered by source: %+v", l)
+	}
+	f.want(f.do("GET", "/resources?flagged=true&limit=500", ""), 200, &l)
+	if l.Total != 33 || l.Total >= all.Total {
+		t.Errorf("%d flagged of %d", l.Total, all.Total)
+	}
 
 	var s SourceList
 	f.want(f.do("GET", "/sources", ""), 200, &s)
@@ -362,11 +372,13 @@ func TestRuleSwitch(t *testing.T) {
 	before := count("rule=CLOUD-01")
 	var rl RuleList
 	f.want(f.do("GET", "/rules", ""), 200, &rl)
-	if len(rl.Rules) != 6 {
+	if len(rl.Rules) != 10 {
 		t.Errorf("%d rules", len(rl.Rules))
 	}
+	// The command-line demo data has nothing for the sources that need setup.
+	noData := map[string]bool{"AI-01": true, "AI-03": true, "AI-04": true, "CI-01": true}
 	for _, r := range rl.Rules {
-		if !r.Enabled || r.OpenFindings == 0 || r.Trigger == "" || strings.Contains(r.Trigger, "{{") {
+		if !r.Enabled || (r.OpenFindings == 0) != noData[r.Id] || r.Trigger == "" || strings.Contains(r.Trigger, "{{") {
 			t.Errorf("%+v", r)
 		}
 	}

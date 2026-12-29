@@ -8,3 +8,6 @@ coverage.html
 .env
 patches/
 *.report.md
+
+web/node_modules/
+web/dist/

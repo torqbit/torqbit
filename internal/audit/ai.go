@@ -9,14 +9,16 @@ import (
 	"github.com/torqbit/torqbit/internal/rules"
 )
 
-// AIUsageStat is month-to-date usage of one model by one team, as observed
-// by the gateway. It never contains prompt text.
+// AIUsageStat is the usage of one model: by one team this month in Torqbit's
+// gateway, or through one key in the last 30 days in LiteLLM. It never
+// contains prompt text.
 type AIUsageStat struct {
 	Team             string
 	Model            string
 	Requests         int64
 	PromptTokens     int64
 	CompletionTokens int64
+	CachedTokens     int64 // prompt tokens read from a cache; LiteLLM only
 	CostUSD          float64
 	Since            time.Time
 }
@@ -76,6 +78,9 @@ func aiUsage(u AIUsageStat) *Resource {
 func evalAIUsage(e *Engine, rule *rules.Rule, rs []*Resource) []WasteFinding {
 	var out []WasteFinding
 	for _, r := range rs {
+		if r.Provider != ProviderAI {
+			continue // the fix is a setting of Torqbit's gateway
+		}
 		u := r.AI
 		at := r.observedAt
 		if at.IsZero() {

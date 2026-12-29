@@ -288,7 +288,7 @@ export interface components {
         /** @enum {string} */
         Severity: "low" | "medium" | "high";
         /** @enum {string} */
-        ResourceKind: "vm" | "volume" | "database" | "container" | "node" | "ai-usage";
+        ResourceKind: "vm" | "volume" | "database" | "container" | "node" | "ai-usage" | "ai-model" | "ai-key" | "ci-job" | "security-scan";
         ResourceRef: {
             id: string;
             kind: components["schemas"]["ResourceKind"];
@@ -371,9 +371,24 @@ export interface components {
         };
         ResourceList: {
             resources: components["schemas"]["Resource"][];
+            /** @description Matching resources on all pages. */
             total: number;
+            summary: components["schemas"]["ResourceSummary"];
+        };
+        /** @description Everything of the requested kind, whatever the other filters are. */
+        ResourceSummary: {
+            resources: number;
             /** Format: double */
-            total_monthly_cost: number;
+            monthly_cost: number;
+            /** @description Resources with open findings. */
+            flagged: number;
+            /**
+             * Format: double
+             * @description Estimated saving of their open findings.
+             */
+            saving_month: number;
+            /** @description Sources that have such resources. */
+            sources: string[];
         };
         Source: {
             id: string;
@@ -706,6 +721,10 @@ export interface operations {
         parameters: {
             query?: {
                 kind?: components["schemas"]["ResourceKind"];
+                /** @description Source id. */
+                source?: string;
+                /** @description Only resources with open findings. */
+                flagged?: boolean;
                 limit?: components["parameters"]["Limit"];
                 offset?: components["parameters"]["Offset"];
             };
