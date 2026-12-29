@@ -624,7 +624,7 @@ torqbit serve --demo --data-dir ./data   # then open http://127.0.0.1:8081
 
 - **Inbox** lists the findings with their evidence and the command that fixes them. You can copy the fix, snooze a finding for 7 days or mute it. Torqbit never runs a fix.
 - **Resource pages** show virtual machines, storage, databases, Kubernetes, AI models and keys, security scans and GitHub jobs with their cost, usage and findings.
-- **Integrations** shows which sources are connected and the read-only access each one needs.
+- **Integrations** shows which sources are connected and the read-only access each one needs. For AWS, Google Cloud and Azure, a form writes the settings and commands for you to copy.
 - **Rules** turns rules on and off, and **API tokens** manages access for scripts.
 
 The interface is part of the binary and loads nothing from other servers. In a container, set `server.listen` to `0.0.0.0:8081` to reach it from outside.
@@ -823,7 +823,23 @@ make helm-lint    # lint and test the Helm chart; needs helm, but no cluster
 
 Requires Go 1.27+ (the current Kubernetes client libraries require it). The web interface also requires Node.js 22.18+; running Torqbit does not.
 
-To work on the web interface, start `torqbit serve --demo --data-dir ./data`, then run `npm run dev` in `web/`. It reloads on changes and passes API requests to port 8081.
+To work on the web interface, start the server with demo data from the repository root:
+
+```bash
+go run ./cmd/torqbit serve --demo --data-dir ./data --config /dev/null
+```
+
+`--config /dev/null` skips the sample `quotas.yaml`, which needs a key for each team. Then start the interface in a second terminal and open the address it prints:
+
+```bash
+cd web
+npm ci --include=dev   # the first time
+npm run dev
+```
+
+The interface uses Tailwind CSS and shadcn components in the style of Clerk's Mosaic theme: the tokens are in `web/src/styles.css`, the components in `web/src/components/ui`.
+
+It reloads on changes and passes API requests to port 8081. The admin password is in `data/admin-password`, unless you set `TORQBIT_ADMIN_PASSWORD`.
 
 ### Publishing a release
 

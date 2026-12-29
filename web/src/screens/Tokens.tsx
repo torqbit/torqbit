@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
 import { request, type TokenCreated, type TokenList, useApi } from "../api.ts";
 import { ago, count, date } from "../format.ts";
-import { Button, copyText, Heading, Problem } from "../ui.tsx";
+import { Button } from "../components/ui/button.tsx";
+import { Input } from "../components/ui/input.tsx";
+import { copyText, Heading, Problem, Rows, Sub, Terminal } from "../ui.tsx";
 
 export function Tokens() {
   const { data, error, reload } = useApi<TokenList>("/tokens");
@@ -40,42 +42,46 @@ export function Tokens() {
   if (!data) return error ? <Problem text={error} retry={reload} /> : null;
   return (
     <>
-      <Heading soft="API tokens.">{count(data.tokens.length, "token")}</Heading>
-      <p className="lead">Scripts use a token instead of the password. It can do everything you can, except manage tokens.</p>
-      <form className="inline" onSubmit={create}>
-        <label htmlFor="name">Name</label>
-        <input id="name" required maxLength={100} placeholder="Weekly report" value={name} onChange={(e) => setName(e.target.value)} />
-        <Button type="submit" kind="primary">
+      <Heading title="API tokens">Scripts use a token instead of the password. It can do everything you can, except manage tokens.</Heading>
+      <form className="flex flex-wrap items-end gap-3 border-y py-5" onSubmit={create}>
+        <div className="grid w-full max-w-72 gap-2">
+          <label htmlFor="name" className="font-medium">Name</label>
+          <Input id="name" required maxLength={100} placeholder="Weekly report" value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <Button type="submit" variant="default">
           Create token
         </Button>
       </form>
       {failed && <Problem text={failed} />}
       {created && (
-        <div className="card note" role="status">
-          <h2>Copy the token for {created.token.name} now</h2>
-          <p>It is not shown again.</p>
-          <pre className="terminal" tabIndex={0}>
-            <code>{created.secret}</code>
-          </pre>
-          <Button kind="primary" onClick={async () => setCopied(await copyText(created.secret))}>
+        <div className="grid gap-3 rounded-md bg-background p-4 shadow-card" role="status">
+          <div>
+            <h2 className="font-medium">Copy the token for {created.token.name} now</h2>
+            <p className="text-muted-foreground">It is not shown again.</p>
+          </div>
+          <Terminal text={created.secret} />
+          <Button variant="default" className="justify-self-start" onClick={async () => setCopied(await copyText(created.secret))}>
             {copied ? "Copied" : "Copy token"}
           </Button>
         </div>
       )}
+      <h2 className="font-medium">{count(data.tokens.length, "token")}</h2>
       {data.tokens.length > 0 && (
-        <ul className="card rows">
+        <Rows>
           {data.tokens.map((t) => (
-            <li key={t.id} className="token">
-              <div className="what">
-                <strong>{t.name}</strong>
-                <span className="sub">
+            <li key={t.id} className="flex min-h-13 items-center justify-between gap-4 px-4 py-2">
+              <div className="min-w-0">
+                <strong className="block font-medium wrap-anywhere">{t.name}</strong>
+                <Sub>
                   Created {date(t.created_at)}. {t.last_used_at ? `Last used ${ago(t.last_used_at)}.` : "Never used."}
-                </span>
+                </Sub>
               </div>
-              <Button onClick={() => remove(t.id, t.name)}>Delete</Button>
+              <Button size="sm" className="text-danger-foreground" aria-label={`Delete ${t.name}`} onClick={() => remove(t.id, t.name)}>
+                Delete
+              </Button>
             </li>
           ))}
-        </ul>
+        </Rows>
       )}
     </>
   );

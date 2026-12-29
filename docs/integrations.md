@@ -2,6 +2,10 @@
 
 Torqbit only reads. Give it the access below and nothing more. The **Integrations** page of the web interface shows which sources work.
 
+For AWS, Google Cloud and Azure, **Set up** on that page opens a form. It writes the settings and commands for the sign-in method you choose, to copy and run yourself. The form saves nothing and never asks for a secret.
+
+One server reads one Kubernetes cluster and one AWS account. It can read several Google Cloud projects or Azure subscriptions, if one identity has access to them all.
+
 Without `audit.providers` (or `--providers`), Torqbit uses every cloud whose credentials it finds, and every other source that you configured. A list there limits it to those sources and scans them even when no credentials are detected.
 
 | Name | Reads | Needs |
@@ -24,7 +28,7 @@ Uses the pod's service account inside a cluster, otherwise `$KUBECONFIG` or `~/.
 ## Clouds
 
 - **AWS** uses the default credential chain. Inside a cluster, use IRSA or EKS Pod Identity. Without `ReadOnlyAccess`, allow `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeRegions`, `rds:DescribeDBInstances`, `cloudwatch:GetMetricData` and `sts:GetCallerIdentity`. Regions: `audit.aws.regions`.
-- **Google Cloud** uses application default credentials, or Workload Identity on GKE. Projects: `audit.gcp.projects`.
+- **Google Cloud** uses application default credentials, or Workload Identity on GKE. On a Compute Engine virtual machine with an attached service account, name the provider: `--providers gcp`. Projects: `audit.gcp.projects`. The Compute Engine, Cloud SQL Admin and Cloud Monitoring APIs must be on.
 - **Azure** uses the standard `AZURE_*` variables, Workload Identity, or `az login`. For a managed identity, name the provider: `--providers azure`. Subscriptions: `audit.azure.subscriptions`.
 - **DigitalOcean** uses `DIGITALOCEAN_TOKEN`.
 

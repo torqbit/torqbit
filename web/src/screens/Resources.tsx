@@ -1,9 +1,10 @@
 import { type ResourceKind, type ResourceList, useApi } from "../api.ts";
 import { count, label, measure, usd } from "../format.ts";
 import type { IconName } from "../icons.tsx";
-import { Link, url, useLocation } from "../router.tsx";
+import { url, useLocation } from "../router.tsx";
 import { sourceName } from "../sources.ts";
-import { Filters, Heading, Note, Pager, Problem, Stats } from "../ui.tsx";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table.tsx";
+import { Card, Filters, Heading, Note, Pager, Problem, Stats, Sub, Tabs, TextLink } from "../ui.tsx";
 
 interface Kind {
   kind: ResourceKind;
@@ -68,8 +69,12 @@ export function Resources({ view }: { view: View }) {
 
   return (
     <>
-      <Heading soft={view.title + "."}>{sum ? (kind.heading ?? `${usd(sum.monthly_cost)} a month at list price`) : ""}</Heading>
-      {kind.unjudged && <p className="lead">Counts from the reports. Torqbit has no rules for them yet, so they do not appear in the inbox.</p>}
+      <Heading title={view.title}>
+        {/* Keeps its height while loading. */}
+        {sum ? (kind.heading ?? `${usd(sum.monthly_cost)} a month at list price`) + "." : "\u00a0"}
+        {kind.unjudged && " Counts come from the reports. Torqbit has no rules for them yet, so they do not appear in the inbox."}
+      </Heading>
+      {view.kinds.length > 1 && <Tabs label="Kind" items={view.kinds.map((k) => ({ to: here({ kind: k.kind, source: "" }), text: k.name, active: k === kind }))} />}
       {sum && (
         <Stats
           items={[
@@ -83,8 +88,6 @@ export function Resources({ view }: { view: View }) {
           ]}
         />
       )}
-      <div className="toolbar">
-        {view.kinds.length > 1 && <Filters label="Kind" items={view.kinds.map((k) => ({ to: here({ kind: k.kind, source: "" }), text: k.name, active: k === kind }))} />}
         {!kind.unjudged && <Filters
           label="Filter"
           items={[
@@ -93,62 +96,59 @@ export function Resources({ view }: { view: View }) {
             ...(sum && sum.sources.length > 1 ? sum.sources.map((s) => ({ to: here({ source: s === source ? "" : s }), text: sourceName(s), active: s === source })) : []),
           ]}
         />}
-      </div>
       {error && <Problem text={error} retry={reload} />}
       {data?.total === 0 && (
         <Note title={sum?.resources ? "Nothing matches these filters" : `No ${kind.one}s found`}>
           {!sum?.resources && (
             <p>
-              <Link to="/integrations">Check that the source is connected</Link>
+              <TextLink to="/integrations">Check that the source is connected</TextLink>
             </p>
           )}
         </Note>
       )}
       {data && data.total > 0 && (
-        <div className="card scroll" tabIndex={0} role="region" aria-label={count(data.total, kind.one)}>
-          <table className="data">
-            <thead>
+        <Card className="overflow-x-auto" tabIndex={0} role="region" aria-label={count(data.total, kind.one)}>
+          <Table>
+            <TableHeader>
               <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Source</th>
+                <TableHead>Name</TableHead>
+                <TableHead>Source</TableHead>
                 {kind.metrics.map((m) => (
-                  <th scope="col" className="num" key={m}>
+                  <TableHead className="text-right" key={m}>
                     {label(m)}
-                  </th>
+                  </TableHead>
                 ))}
-                {!kind.heading && (
-                  <th scope="col" className="num">
-                    Cost per month
-                  </th>
-                )}
-                {!kind.unjudged && <th scope="col">Finding</th>}
+                {!kind.heading && <TableHead className="text-right">Cost per month</TableHead>}
+                {!kind.unjudged && <TableHead>Finding</TableHead>}
               </tr>
-            </thead>
-            <tbody>
+            </TableHeader>
+            <TableBody>
               {data.resources.map((r) => (
-                <tr key={r.resource.id}>
-                  <th scope="row">
+                <TableRow key={r.resource.id}>
+                  <th scope="row" className="min-w-52 px-4 py-2 text-left font-medium wrap-anywhere">
                     {r.resource.name}
-                    <span className="sub">{[r.resource.team, r.resource.namespace, r.resource.kind === "container" ? r.resource.external_id.split("/")[1] : r.resource.region].filter(Boolean).join(", ")}</span>
+                    <Sub>{[r.resource.team, r.resource.namespace, r.resource.kind === "container" ? r.resource.external_id.split("/")[1] : r.resource.region].filter(Boolean).join(", ")}</Sub>
                   </th>
-                  <td>
+                  <TableCell className="whitespace-nowrap">
                     {sourceName(r.resource.source)}
-                    <span className="sub">{r.resource.account}</span>
-                  </td>
+                    <Sub>{r.resource.account}</Sub>
+                  </TableCell>
                   {kind.metrics.map((m) => (
-                    <td className="num" key={m}>
+                    <TableCell className="text-right tabular-nums" key={m}>
                       {measure(m, r.metrics[m])}
-                    </td>
+                    </TableCell>
                   ))}
-                  {!kind.heading && <td className="num">{r.monthly_cost > 0 ? usd(r.monthly_cost) : "–"}</td>}
-                  {!kind.unjudged && <td>
-                    {r.open_findings[0] !== undefined ? <Link to={`/inbox/${r.open_findings[0]}`}>{r.open_findings.length > 1 ? `View first of ${r.open_findings.length}` : "View finding"}</Link> : <span className="sub">None</span>}
-                  </td>}
-                </tr>
+                  {!kind.heading && <TableCell className="text-right tabular-nums">{r.monthly_cost > 0 ? usd(r.monthly_cost) : "–"}</TableCell>}
+                  {!kind.unjudged && (
+                    <TableCell className="whitespace-nowrap">
+                      {r.open_findings[0] !== undefined ? <TextLink to={`/inbox/${r.open_findings[0]}`}>{r.open_findings.length > 1 ? `View first of ${r.open_findings.length}` : "View finding"}</TextLink> : <Sub>None</Sub>}
+                    </TableCell>
+                  )}
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </Card>
       )}
       {data && <Pager offset={offset} size={pageSize} total={data.total} to={(o) => here({ offset: o })} />}
     </>

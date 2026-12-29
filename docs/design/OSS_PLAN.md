@@ -83,6 +83,7 @@ D1 to D7 are decided.
 | `oapi-codegen`, `openapi-typescript` | Code generation only, at pinned versions; generated files are committed |
 | `oapi-codegen/runtime` | Small library the generated server uses to parse parameters |
 | Vite, React, TypeScript | UI build only |
+| Tailwind CSS, shadcn components (`cn`, `class-variance-authority`, two Radix packages) | UI build only. Requested for the interface in the style of Clerk's Mosaic theme |
 
 GitHub, LiteLLM, vLLM and Trivy use `net/http` and `encoding/json`, with no SDKs.
 

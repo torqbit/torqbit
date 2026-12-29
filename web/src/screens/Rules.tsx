@@ -1,7 +1,9 @@
+import { cn } from "cn";
 import { useState } from "react";
 import { request, type Rule, type RuleList, useApi } from "../api.ts";
 import { count } from "../format.ts";
-import { Heading, Problem, SeverityChip } from "../ui.tsx";
+import { Switch } from "../components/ui/switch.tsx";
+import { Heading, Problem, Rows, SeverityBadge, Sub } from "../ui.tsx";
 
 export function Rules() {
   const { data, error, reload } = useApi<RuleList>("/rules");
@@ -9,16 +11,15 @@ export function Rules() {
   const on = data.rules.filter((r) => r.enabled).length;
   return (
     <>
-      <Heading soft="Rules.">
-        {on} of {data.rules.length} are on
+      <Heading title="Rules">
+        {on} of {data.rules.length} are on. Turning a rule off resolves its findings. After you turn it on again, they come back with the next scan.
       </Heading>
-      <p className="lead">Turning a rule off resolves its findings. After you turn it on again, they come back with the next scan.</p>
       {error && <Problem text={error} retry={reload} />}
-      <ul className="card rows">
+      <Rows>
         {data.rules.map((r) => (
           <Item key={r.id} rule={r} onChange={reload} />
         ))}
-      </ul>
+      </Rows>
     </>
   );
 }
@@ -40,18 +41,18 @@ function Item({ rule: r, onChange }: { rule: Rule; onChange: () => void }) {
   }
 
   return (
-    <li className={r.enabled ? "rule" : "rule off"}>
-      <div className="what">
-        <strong id={r.id}>{r.title}</strong>
-        <p>{r.trigger}</p>
-        <p className="sub">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_72px_80px_auto]">
+      <div className="grid max-w-[90ch] gap-0.5">
+        <strong id={r.id} className={cn("font-medium", !r.enabled && "text-muted-foreground")}>{r.title}</strong>
+        <p className="text-muted-foreground">{r.trigger}</p>
+        <Sub>
           {r.id}. {r.savings}
-        </p>
+        </Sub>
         {error && <Problem text={error} />}
       </div>
-      <SeverityChip severity={r.severity} />
-      <span className="n">{count(r.open_findings, "finding")}</span>
-      <button type="button" className="switch" role="switch" aria-checked={r.enabled} aria-labelledby={r.id} disabled={busy} onClick={toggle} />
+      <SeverityBadge severity={r.severity} className="row-start-2 md:row-start-auto" />
+      <span className="row-start-2 text-right text-xs font-medium text-muted-foreground tabular-nums md:row-start-auto">{count(r.open_findings, "finding")}</span>
+      <Switch className="col-start-2 row-start-1 self-start justify-self-end md:self-center md:col-start-auto md:row-start-auto" checked={r.enabled} aria-labelledby={r.id} disabled={busy} onCheckedChange={toggle} />
     </li>
   );
 }

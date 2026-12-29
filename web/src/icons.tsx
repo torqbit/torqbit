@@ -1,4 +1,6 @@
+import { cn } from "cn";
 import type { ReactNode } from "react";
+import mark from "./assets/torqbit-mark.webp";
 
 // Drawn for this interface on a 20 px grid, so that no icon package is needed.
 const shapes = {
@@ -18,30 +20,40 @@ const shapes = {
   signout: <><path d="M8 16.75H4.75a1.5 1.5 0 0 1-1.5-1.5V4.75a1.5 1.5 0 0 1 1.5-1.5H8M13 13.5l3.5-3.5L13 6.5M16.5 10H7.75" /></>,
   menu: <path d="M3 6h14M3 10h14M3 14h14" />,
   close: <path d="m5 5 10 10M15 5 5 15" />,
+  down: <path d="m6 8 4 4 4-4" />,
+  left: <path d="m12 6-4 4 4 4" />,
+  right: <path d="m8 6 4 4-4 4" />,
+  play: <path d="M8 7v6l4.5-3z" fill="currentColor" />,
+  show: <><path d="M2.5 10s2.75-5 7.5-5 7.5 5 7.5 5-2.75 5-7.5 5-7.5-5-7.5-5z" /><circle cx="10" cy="10" r="2.25" /></>,
+  hide: <><path d="M2.5 10s2.75-5 7.5-5 7.5 5 7.5 5-2.75 5-7.5 5-7.5-5-7.5-5z" /><circle cx="10" cy="10" r="2.25" /><path d="m4 16 12-12" /></>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof shapes;
 
 /** Decorative: always place it next to text or in a labelled button. */
-export function Icon({ name }: { name: IconName }) {
+export function Icon({ name, className }: { name: IconName; className?: string }) {
   return (
-    <svg className="icon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={cn("size-4 shrink-0", className)} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {shapes[name]}
     </svg>
   );
 }
 
-export function Logo() {
-  return (
-    <svg className="logo" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill="#1c1917" />
-      <path d="M8 9h16v4h-6v11h-4V13H8z" fill="#f5f5f4" />
-    </svg>
-  );
+/** The mark from torqbit.com. Decorative, like the icons. */
+export function Logo({ className }: { className?: string }) {
+  return <img src={mark} alt="" className={cn("size-5.5 shrink-0", className)} />;
 }
 
 const kinds: Record<string, IconName> = { vm: "vm", volume: "volume", database: "database", container: "container", node: "kubernetes", "ai-usage": "ai", "ai-model": "ai", "ai-key": "key", "ci-job": "jobs", "security-scan": "shield" };
 
+export function Tile({ icon }: { icon: IconName }) {
+  return (
+    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground ring-1 ring-border ring-inset">
+      <Icon name={icon} />
+    </span>
+  );
+}
+
 export function KindIcon({ kind }: { kind: string }) {
-  return <span className="tile"><Icon name={kinds[kind] ?? "cloud"} /></span>;
+  return <Tile icon={kinds[kind] ?? "cloud"} />;
 }
