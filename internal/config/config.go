@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -34,13 +35,20 @@ type Config struct {
 	Server       ServerConfig                  `yaml:"server"`
 }
 
-// ServerConfig configures the findings store. Everything here is off until
-// DataDir is set.
+// ServerConfig configures the findings store, the API, rules and license.
 type ServerConfig struct {
 	// DataDir holds the findings database. Empty = findings are not stored.
 	DataDir string `yaml:"data_dir"`
 	// RulesDir holds YAML files that adjust the built-in audit rules.
 	RulesDir string `yaml:"rules_dir"`
+	// LicenseFile holds an enterprise license. Open-source features never
+	// need one.
+	LicenseFile string `yaml:"license_file"`
+	// Listen is the address of the API. serve opens it only when DataDir
+	// is set.
+	Listen string `yaml:"listen"`
+	// AdminPasswordFile holds the admin password, e.g. a mounted Secret.
+	AdminPasswordFile string `yaml:"admin_password_file"`
 }
 
 // ProxyConfig configures the AI token gateway listener.
@@ -243,6 +251,7 @@ func Default() *Config {
 			MetricsListen: ":9090",
 			ShipInterval:  time.Minute,
 		},
+		Server: ServerConfig{Listen: "127.0.0.1:8081"},
 	}
 }
 
@@ -326,6 +335,12 @@ func (c *Config) applyEnv() {
 	if v := os.Getenv("TORQBIT_DATA_DIR"); v != "" {
 		c.Server.DataDir = v
 	}
+	if v := os.Getenv("TORQBIT_LICENSE_FILE"); v != "" {
+		c.Server.LicenseFile = v
+	}
+	if v := os.Getenv("TORQBIT_ADMIN_PASSWORD_FILE"); v != "" {
+		c.Server.AdminPasswordFile = v
+	}
 	if c.Audit.DigitalOcean.Token == "" {
 		c.Audit.DigitalOcean.Token = firstEnv("DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN")
 	}
@@ -343,6 +358,9 @@ func firstEnv(keys ...string) string {
 // Validate checks cross references and value ranges.
 func (c *Config) Validate() error {
 	var errs []error
+	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
+		errs = append(errs, fmt.Errorf("server.listen %q must be an address such as 127.0.0.1:8081", c.Server.Listen))
+	}
 	for name, u := range c.Upstreams {
 		switch u.Type {
 		case UpstreamOpenAI, UpstreamAzure, UpstreamGemini:

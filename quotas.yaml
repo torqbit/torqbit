@@ -192,12 +192,21 @@ telemetry:
   anonymize_teams: true
 
 # ---------------------------------------------------------------------------
-# Findings store and rules
+# Findings store, API, rules and license
 # ---------------------------------------------------------------------------
 server:
   # Keep a history of findings in an SQLite database in this directory.
   # Empty = off. Also: --data-dir or TORQBIT_DATA_DIR.
   data_dir: ""
+  # Address of the API, which `serve` opens when data_dir is set.
+  listen: 127.0.0.1:8081
+  # File with the admin password, e.g. a mounted Secret; or set
+  # TORQBIT_ADMIN_PASSWORD. If neither is set, a password is generated in
+  # <data_dir>/admin-password.
+  admin_password_file: ""
   # YAML files that adjust the built-in audit rules (see the README).
   # Thresholds set in the audit section above win over these files.
   rules_dir: ""
+  # File with an enterprise license, e.g. a mounted Secret. Nothing here needs
+  # one. Also: TORQBIT_LICENSE_FILE.
+  license_file: ""

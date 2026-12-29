@@ -130,6 +130,9 @@ func ApplyConfig(s *rules.Set, a config.AuditConfig, log *slog.Logger) error {
 // Rules returns the rules in use.
 func (e *Engine) Rules() *rules.Set { return e.rules }
 
+// LookbackDays returns the utilization window.
+func (e *Engine) LookbackDays() int { return e.lookback }
+
 // Evaluate runs every enabled rule. It also fills in resource prices.
 func (e *Engine) Evaluate(rs []*Resource) []WasteFinding {
 	byKind := map[Kind][]*Resource{}

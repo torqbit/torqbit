@@ -48,11 +48,11 @@ This checkout is the FinOps and AI gateway product, not the LMS. The backend is 
 
 ## 3. Decisions
 
-D2 to D7 are decided. D1 is open; it blocks Phase 2, not Phase 1.
+D1 to D7 are decided.
 
 | # | Question | Decision or proposal |
 |---|---|---|
-| D1 | `docs/design/ee-boundary-and-license.md` does not exist. It defines the token format, feature names and grace periods | **Open.** You supply it before Phase 2. I will not invent the license boundary |
+| D1 | `docs/design/ee-boundary-and-license.md` defines the token format, feature names and grace periods | **Decided:** L1 to L4 approved on 2026-12-29. The signing key holder (L5) and the `ee/` legal text (L6) are open and block an enterprise release, not development |
 | D2 | No `LICENSE` file at the root | **Decided:** added on 2026-12-29, Apache 2.0 with `ee/` excluded |
 | D3 | New public config and flags | **Decided: opt-in.** A `server:` block in `quotas.yaml` (`listen`, `data_dir`, `rules_dir`), `TORQBIT_DATA_DIR`, and `--data-dir` on `audit` and `serve`. With no data directory, both commands behave exactly as today and no UI starts |
 | D4 | UI and API port | **Decided.** New listener on `127.0.0.1:8081`; Helm sets `:8081`. Ports 8080 and 9090 are unchanged |
@@ -81,6 +81,7 @@ D2 to D7 are decided. D1 is open; it blocks Phase 2, not Phase 1.
 | `modernc.org/sqlite` | Pure-Go SQLite, required by the no-CGO rule. Adds binary size; all six release targets must be cross-compiled to confirm support |
 | `golang.org/x/crypto` | argon2id. Already an indirect dependency |
 | `oapi-codegen`, `openapi-typescript` | Code generation only, at pinned versions; generated files are committed |
+| `oapi-codegen/runtime` | Small library the generated server uses to parse parameters |
 | Vite, React, TypeScript | UI build only |
 
 GitHub, LiteLLM, vLLM and Trivy use `net/http` and `encoding/json`, with no SDKs.

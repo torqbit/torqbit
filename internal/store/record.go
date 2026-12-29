@@ -95,9 +95,14 @@ func recordScan(ctx context.Context, tx *sql.Tx, res audit.ScanResult, now time.
 			return err
 		}
 	}
+	// A rule may have been turned off while this scan was running.
+	off, err := disabledRules(ctx, tx)
+	if err != nil {
+		return err
+	}
 	triggered := map[string]bool{}
 	for _, f := range res.Findings {
-		if f.Resource == nil || f.RuleID == "" {
+		if f.Resource == nil || f.RuleID == "" || off[f.RuleID] {
 			continue
 		}
 		fp := fingerprint(f.RuleID, f.Resource.Fingerprint())

@@ -3,6 +3,7 @@
 //	torqbit audit   one-shot read-only infrastructure waste audit
 //	torqbit proxy   AI token gateway with quotas, fallback and caching
 //	torqbit serve   gateway + periodic audits + Prometheus metrics
+//	torqbit license show the enterprise license
 //	torqbit version print version information
 package main
 
@@ -25,9 +26,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/torqbit/torqbit/internal/api"
 	"github.com/torqbit/torqbit/internal/audit"
+	"github.com/torqbit/torqbit/internal/auth"
 	"github.com/torqbit/torqbit/internal/config"
+	"github.com/torqbit/torqbit/internal/ext"
 	"github.com/torqbit/torqbit/internal/gateway"
+	"github.com/torqbit/torqbit/internal/license"
 	"github.com/torqbit/torqbit/internal/pricing"
 	"github.com/torqbit/torqbit/internal/rules"
 	"github.com/torqbit/torqbit/internal/store"
@@ -54,6 +59,7 @@ Commands:
   audit     Find idle and over-provisioned resources (read-only)
   proxy     Run the AI token gateway (OpenAI / Azure OpenAI / Gemini compatible)
   serve     Run the gateway, periodic audits and /metrics together
+  license   Show the enterprise license status
   version   Print version information
 
 Run 'torqbit <command> -h' for command flags.
@@ -79,6 +85,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdProxy(ctx, args[1:], stderr)
 	case "serve":
 		err = cmdServe(ctx, args[1:], stderr)
+	case "license":
+		return cmdLicense(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "torqbit %s (commit %s, built %s)\n", version, commit, date)
 		return 0
@@ -292,7 +300,7 @@ func openStore(ctx context.Context, cfg *config.Config, demo bool, engine *audit
 	if err != nil {
 		return nil, err
 	}
-	if err := db.SyncRules(ctx, engine.Rules()); err != nil {
+	if err := errors.Join(db.SyncRules(ctx, engine.Rules()), db.ApplyRuleSwitches(ctx, engine.Rules())); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -365,7 +373,9 @@ type agent struct {
 	shipper *telemetry.Shipper
 	demo    bool
 	engine  *audit.Engine
-	store   *store.Store // nil without a data directory
+	license *license.Manager // nil for proxy
+	api     http.Handler     // nil without a data directory
+	store   *store.Store     // nil without a data directory
 }
 
 func setup(c common) (*agent, error) {
@@ -475,7 +485,15 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	if rt.store != nil {
 		defer rt.store.Close()
+		signIn, err := auth.New(ctx, rt.store, auth.Options{Password: os.Getenv("TORQBIT_ADMIN_PASSWORD"), PasswordFile: rt.cfg.Server.AdminPasswordFile,
+			DataDir: rt.cfg.Server.DataDir, Logger: rt.log})
+		if err != nil {
+			return err
+		}
+		rt.api = api.NewHandler(api.Options{Store: rt.store, Auth: signIn, Rules: rt.engine.Rules(), LookbackDays: rt.engine.LookbackDays(),
+			Extensions: ext.Defaults(), Version: version, Commit: commit, Demo: rt.demo, Logger: rt.log})
 	}
+	rt.license = license.Open(rt.cfg.Server.LicenseFile, rt.log)
 	return rt.serve(ctx, true)
 }
 
@@ -490,10 +508,21 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 	mux.Handle("GET /metrics", rt.metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	var latest auditHolder
-	mux.HandleFunc("GET /torqbit/v1/audit", latest.serveHTTP)
+	servers := []*http.Server{gwSrv}
+	if rt.api == nil {
+		mux.HandleFunc("GET /torqbit/v1/audit", latest.serveHTTP)
+	} else {
+		// The API replaces this route, which has no login.
+		servers = append(servers, &http.Server{Addr: rt.cfg.Server.Listen, Handler: rt.api, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute})
+		rt.log.Info("API enabled; /torqbit/v1/audit on the metrics port is off", "listen", rt.cfg.Server.Listen)
+		if !isLoopback(rt.cfg.Server.Listen) {
+			rt.log.Warn("the API listens on the network without TLS; put a TLS proxy in front of it", "listen", rt.cfg.Server.Listen)
+		}
+	}
 	metricsSrv := &http.Server{Addr: rt.cfg.Telemetry.MetricsListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
-	for _, s := range []*http.Server{gwSrv, metricsSrv} {
+	servers = append(servers, metricsSrv)
+	for _, s := range servers {
 		ln, err := net.Listen("tcp", s.Addr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", s.Addr, err)
@@ -517,6 +546,10 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.persistLoop(ctx) }()
 	}
+	if rt.license != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); rt.license.Run(ctx) }()
+	}
 	if withAudit {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.auditLoop(ctx, &latest) }()
@@ -531,12 +564,22 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 	cancel()
 	sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer scancel()
-	for _, s := range []*http.Server{gwSrv, metricsSrv} {
+	for _, s := range servers {
 		_ = s.Shutdown(sctx)
 	}
 	wg.Wait()
 	rt.saveState()
 	return runErr
+}
+
+// isLoopback reports whether an address is only reachable from this machine.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
@@ -568,6 +611,11 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 		interval = 6 * time.Hour
 	}
 	for {
+		if rt.store != nil {
+			if err := rt.store.ApplyRuleSwitches(ctx, rt.engine.Rules()); err != nil {
+				rt.log.Error("cannot read which rules are on", "err", err)
+			}
+		}
 		sum := audit.Run(ctx, scanners, audit.RunOptions{Explicit: explicit, MinMonthlySavingsUSD: rt.cfg.Audit.MinMonthlySavingsUSD, PerProviderTimeout: 10 * time.Minute, Logger: rt.log})
 		if ctx.Err() != nil {
 			return

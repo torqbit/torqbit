@@ -164,3 +164,16 @@ func TestServerSettingsAndExplicitKeys(t *testing.T) {
 		t.Errorf("TORQBIT_DATA_DIR does not win: %+v %v", c, err)
 	}
 }
+
+func TestServerListen(t *testing.T) {
+	if l := Default().Server.Listen; l != "127.0.0.1:8081" {
+		t.Errorf("default listen address %q is not local", l)
+	}
+	for listen, ok := range map[string]bool{"127.0.0.1:8081": true, ":8081": true, "": false, "localhost": false} {
+		c := Default()
+		c.Server.Listen = listen
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("listen %q: %v", listen, err)
+		}
+	}
+}

@@ -9,7 +9,7 @@ LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.da
 
 GET_DOMAIN ?= get.torqbit.com
 
-.PHONY: all build dist release site test test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
+.PHONY: all build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
 
 all: lint test build ## Lint, test and build
 
@@ -38,6 +38,13 @@ site: ## Assemble the static site for https://$(GET_DOMAIN) into ./_site
 
 test: ## Run all tests with the race detector
 	go test -race -count=1 ./...
+
+boundary: ## Check that open-source code does not import ee/
+	go test -count=1 ./internal/boundary
+
+generate: ## Regenerate the API server and TypeScript types from api/openapi.yaml
+	go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0 -config api/oapi-codegen.yaml api/openapi.yaml
+	npx --yes openapi-typescript@7.13.0 api/openapi.yaml -o web/src/api/schema.ts
 
 test-short: ## Run tests without the race detector
 	go test ./...

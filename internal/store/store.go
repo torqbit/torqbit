@@ -29,8 +29,11 @@ const (
 	DemoFileName = "torqbit-demo.db"
 )
 
-// ErrNotFound is returned for an unknown finding.
-var ErrNotFound = errors.New("finding not found")
+// Errors for callers to tell apart.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrResolved = errors.New("the finding is already resolved")
+)
 
 // Store is the findings database. It is safe for concurrent use, also by
 // several processes on one machine.
