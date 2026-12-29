@@ -32,3 +32,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- default "default" .Values.serviceAccount.name -}}
 {{- end -}}
 {{- end -}}
+
+{{- /* Service names have at most 63 characters. */ -}}
+{{- define "torqbit.uiName" -}}
+{{- printf "%s-ui" (include "torqbit.fullname" . | trunc 60 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- define "torqbit.adminSecretName" -}}
+{{- default (printf "%s-admin" (include "torqbit.fullname" .)) .Values.ui.adminSecret.name -}}
+{{- end -}}
+
+{{- define "torqbit.adminSecretKey" -}}
+{{- if .Values.ui.adminSecret.name -}}
+{{- .Values.ui.adminSecret.key -}}
+{{- else -}}
+password
+{{- end -}}
+{{- end -}}

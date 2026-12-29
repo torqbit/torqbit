@@ -84,6 +84,32 @@ func (s *Store) ListFindings(ctx context.Context, q FindingFilter) (FindingPage,
 	return p, rows.Err()
 }
 
+// OpenCount adds up the open findings of one rule and severity.
+type OpenCount struct {
+	Rule, Severity string
+	Count          int
+	SavingMonth    float64
+}
+
+// OpenCounts returns totals of the open findings.
+func (s *Store) OpenCounts(ctx context.Context) ([]OpenCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT f.rule_id, f.severity, count(*), sum(f.est_saving_month) FROM finding f
+		WHERE `+openCond+` GROUP BY f.rule_id, f.severity ORDER BY f.rule_id, f.severity`, s.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OpenCount
+	for rows.Next() {
+		var c OpenCount
+		if err := rows.Scan(&c.Rule, &c.Severity, &c.Count, &c.SavingMonth); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // Findings lists all findings with the given status ("" = any).
 func (s *Store) Findings(ctx context.Context, status string) ([]Finding, error) {
 	p, err := s.ListFindings(ctx, FindingFilter{Status: status})

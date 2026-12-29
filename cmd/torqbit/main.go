@@ -511,6 +511,16 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 		rt.api = api.NewHandler(api.Options{Store: rt.store, Auth: signIn, Rules: rt.engine.Rules(), LookbackDays: rt.engine.LookbackDays(),
 			Extensions: ext.Defaults(), Version: version, Commit: commit, Demo: rt.demo, UI: web.Files(), Logger: rt.log})
 	}
+	if rt.store != nil {
+		rt.metrics.CountFindingsFrom(func(ctx context.Context) ([]telemetry.OpenFindings, error) {
+			counts, err := rt.store.OpenCounts(ctx)
+			var out []telemetry.OpenFindings
+			for _, c := range counts {
+				out = append(out, telemetry.OpenFindings{Rule: c.Rule, Severity: c.Severity, Count: c.Count, SavingsUSD: c.SavingMonth})
+			}
+			return out, err
+		})
+	}
 	rt.license = license.Open(rt.cfg.Server.LicenseFile, rt.log)
 	return rt.serve(ctx, true)
 }

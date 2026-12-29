@@ -10,4 +10,16 @@ data:
     {{- if .Values.persistence.enabled }}
     {{- $_ := set (default dict $cfg.proxy) "state_file" "/var/lib/torqbit/state.json" }}
     {{- end }}
+    {{- $server := default dict $cfg.server }}
+    {{- if .Values.ui.enabled }}
+    {{- $_ := set $server "data_dir" "/var/lib/torqbit" }}
+    {{- $_ := set $server "listen" ":8081" }}
+    {{- $_ := set $server "admin_password_file" "/etc/torqbit-admin/password" }}
+    {{- end }}
+    {{- if .Values.license.secret.name }}
+    {{- $_ := set $server "license_file" "/etc/torqbit-license/license" }}
+    {{- end }}
+    {{- if $server }}
+    {{- $_ := set $cfg "server" $server }}
+    {{- end }}
     {{- toYaml $cfg | nindent 4 }}

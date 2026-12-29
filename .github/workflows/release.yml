@@ -1,4 +1,5 @@
-# Builds torqbit for macOS, Linux and Windows and publishes a GitHub release.
+# Builds torqbit for macOS, Linux and Windows and publishes a GitHub release
+# and a container image, ghcr.io/<owner>/<repository>:1.2.0.
 #
 # Start a release either way:
 #   - push a tag:         git tag v1.2.0 && git push origin v1.2.0
@@ -7,7 +8,8 @@
 #
 # Jobs: test → ui (the web interface, once) → build (six platforms in parallel, cross-compiled on Linux) →
 # package (merge + checksums) → smoke (each OS installs its binary with the
-# real installer and runs it) → publish.
+# real installer and runs it) → publish. The container image is built and
+# checked next to them, right after test.
 # Nothing is published unless every earlier job passes.
 #
 # Checkout: this repository uses SHA-256 object names, which actions/checkout
@@ -84,6 +86,11 @@ jobs:
           smoke='[{"os":"ubuntu-latest","target":"linux/amd64"},{"os":"macos-latest","target":"darwin/arm64"},{"os":"windows-latest","target":"windows/amd64"}'
           if [ "$PRIVATE" != true ]; then smoke+=',{"os":"ubuntu-24.04-arm","target":"linux/arm64"}'; fi
           echo "smoke=${smoke}]" >> "$GITHUB_OUTPUT"
+          # The Helm chart installs the image of its appVersion.
+          app=$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' deploy/helm/torqbit/Chart.yaml)
+          if [[ $VERSION != *-* && $app != "${VERSION#v}" ]]; then
+            echo "::warning file=deploy/helm/torqbit/Chart.yaml::the Helm chart installs $app, not ${VERSION#v}; update appVersion"
+          fi
 
       - uses: actions/setup-go@v5
         with:
@@ -297,17 +304,75 @@ jobs:
           "$py" -c "import json; d = json.load(open('demo.json')); assert d['findings'], 'no findings'; print(len(d['findings']), 'demo findings')"
           bash scripts/check-ui.sh "$bin"
 
+  # The container image for the Helm chart, amd64 and arm64 in one file. The
+  # publish job pushes exactly this file, so what was checked is what ships.
+  image:
+    name: Build the container image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" clone --quiet --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "$COMMIT"
+
+      - name: Build
+        run: |
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
+            --build-arg VERSION="$VERSION" \
+            --build-arg COMMIT="$(git rev-parse --short HEAD)" \
+            --build-arg DATE="$(git log -1 --format=%cI)" \
+            --label org.opencontainers.image.version="${VERSION#v}" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+            --output type=oci,dest=image.tar .
+
+      - name: Check it with the restrictions of the Helm chart
+        run: |
+          skopeo inspect --raw oci-archive:image.tar | jq -r '.manifests[].platform.architecture' | sort | tee platforms.txt
+          [ "$(xargs < platforms.txt)" = "amd64 arm64" ] || { echo "::error::expected an amd64 and an arm64 image"; exit 1; }
+          skopeo copy --quiet --override-arch amd64 oci-archive:image.tar docker-daemon:torqbit:check
+          scripts/check-image.sh torqbit:check "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish release
-    needs: [test, smoke]
+    needs: [test, smoke, image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write # create the tag and the release
+      packages: write # push the container image
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+
+      # Before anything is pushed: a published version never changes.
+      - name: Check that this version is new
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::release $VERSION already exists; delete it or choose a new version"
+            exit 1
+          fi
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Write release notes
         run: |
@@ -331,19 +396,21 @@ jobs:
           | Windows | x86-64 | \`torqbit_${num}_windows_amd64.zip\` |
           | Windows | ARM64 | \`torqbit_${num}_windows_arm64.zip\` |
 
+          Container image for amd64 and arm64: \`$IMAGE:$num\`
+
           EOF
           cat notes.md
 
+      - name: Push the container image
+        run: |
+          printf '%s' "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --all --retry-times 3 oci-archive:image.tar "docker://$IMAGE:${VERSION#v}"
+
       - name: Create the GitHub release
         env:
-          GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.test.outputs.commit }}
           PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
         run: |
-          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::release $VERSION already exists; delete it or choose a new version"
-            exit 1
-          fi
           flags=()
           if [ "$PRERELEASE" = true ] || [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
           # The notes file goes above GitHub's generated changelog.
@@ -355,3 +422,15 @@ jobs:
             --generate-notes \
             "${flags[@]}"
           echo "### Released [torqbit $VERSION](https://github.com/${GITHUB_REPOSITORY}/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Container image: \`$IMAGE:${VERSION#v}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # GitHub decides which release is the latest: never a pre-release, and
+      # not a fix for an older version.
+      - name: Point the latest tag at the latest release
+        run: |
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName || true)
+          if [ "$latest" = "$VERSION" ]; then
+            skopeo copy --all --retry-times 3 oci-archive:image.tar "docker://$IMAGE:latest"
+          else
+            echo "$IMAGE:latest stays at ${latest:-nothing}"
+          fi

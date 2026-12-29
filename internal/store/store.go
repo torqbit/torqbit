@@ -66,8 +66,9 @@ func Open(ctx context.Context, dir string, demo bool) (*Store, error) {
 	if !strings.HasPrefix(uri, "/") {
 		uri = "/" + uri // Windows drive letter
 	}
+	// Temporary tables stay in memory: containers have a read-only root.
 	dsn := url.URL{Scheme: "file", Path: uri, RawQuery: url.Values{
-		"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)", "temp_store(MEMORY)"},
 		"_txlock": {"immediate"},
 	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())

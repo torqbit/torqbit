@@ -9,7 +9,7 @@ LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.da
 
 GET_DOMAIN ?= get.torqbit.com
 
-.PHONY: all ui test-ui build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push helm-lint clean help
+.PHONY: all ui test-ui build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push docker-check helm-lint clean help
 
 all: lint test build ## Lint, test and build
 
@@ -86,13 +86,17 @@ run-proxy: ## Run the gateway with ./quotas.yaml
 	go run ./cmd/torqbit proxy --config quotas.yaml
 
 docker-build: ## Build the container image for the local platform
-	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) -t $(IMAGE):$(VERSION) .
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) -t $(IMAGE):$(VERSION:v%=%) .
 
-docker-push: ## Build and push a multi-arch image
-	docker buildx build --platform $(PLATFORMS) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) -t $(IMAGE):$(VERSION) --push .
+docker-push: ## Build and push a multi-arch image (the Release workflow does this too)
+	docker buildx build --platform $(PLATFORMS) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) -t $(IMAGE):$(VERSION:v%=%) --push .
 
-helm-lint: ## Lint the Helm chart
-	helm lint deploy/helm/torqbit
+docker-check: docker-build ## Check the container image with the restrictions of the Helm chart
+	scripts/check-image.sh $(IMAGE):$(VERSION:v%=%) $(VERSION)
+
+helm-lint: ## Lint and test the Helm chart (needs helm, but no cluster)
+	helm lint --strict deploy/helm/torqbit
+	go test -count=1 ./deploy/helm
 
 clean: ## Remove build output
 	rm -rf bin dist web/dist _site coverage.out coverage.html

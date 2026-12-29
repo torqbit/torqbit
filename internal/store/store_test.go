@@ -253,3 +253,19 @@ func TestReopenKeepsDataAndPermissions(t *testing.T) {
 		t.Error("opened a database from a newer version")
 	}
 }
+
+func TestOpenCounts(t *testing.T) {
+	s := open(t)
+	scan(t, s, audit.StatusOK, []audit.Scope{volumeScope}, []*audit.Resource{volume("a"), volume("b"), volume("c")}, nil)
+	fs, err := s.Findings(t.Context(), StatusOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.Mute(t.Context(), fs[0].ID, "admin"), s.Snooze(t.Context(), fs[1].ID, time.Now().Add(time.Hour), "admin")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.OpenCounts(t.Context())
+	if err != nil || len(got) != 1 || got[0] != (OpenCount{Rule: "CLOUD-02", Severity: "medium", Count: 1, SavingMonth: 100}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}

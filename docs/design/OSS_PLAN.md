@@ -117,6 +117,9 @@ New collectors, each with fixtures: LiteLLM, vLLM, GitHub Actions, Trivy report.
 
 ### Phase 6: Helm, metrics, docs
 Changed: `deploy/helm/torqbit/**`, `internal/telemetry/prometheus.go`, `README.md`. New: `docs/rules.md`, `docs/integrations.md`, `docs/data-and-auth.md`.
+- **The admin password in Kubernetes** comes from a Secret, not from the generated file: the distroless image has no shell to read that file with. Without an existing Secret the chart creates one.
+- **The web interface has its own Service**, so a load balancer for the gateway does not expose it.
+- **SQLite needs one replica.** The chart refuses `replicaCount` above 1 unless `ui.enabled` is false.
 
 ## 6. Risks
 
@@ -132,7 +135,7 @@ Changed: `deploy/helm/torqbit/**`, `internal/telemetry/prometheus.go`, `README.m
 
 ## 7. Not verifiable on this machine at present
 
-- Helm chart rendering: `helm` is not installed.
+- Installing the Helm chart in a cluster. Rendering is covered by `deploy/helm/chart_test.go`.
 - Container builds: the Docker daemon is not running.
 - `golangci-lint`: not installed, so `make lint` falls back to `go vet` and `gofmt`.
 - Live cloud scans: excluded by design. Tests use recorded responses.

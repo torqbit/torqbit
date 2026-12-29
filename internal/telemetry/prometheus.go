@@ -38,6 +38,7 @@ type Metrics struct {
 	providerUp *prometheus.GaugeVec
 	lastAudit  prometheus.Gauge
 	totalWaste prometheus.Gauge
+	open       *findingsCollector
 
 	modelsMu sync.Mutex
 	models   map[string]bool
@@ -70,7 +71,8 @@ func NewMetrics(version string) *Metrics {
 	m.providerUp = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: ns, Subsystem: "audit", Name: "provider_up", Help: "1 if the provider scan succeeded, 0 if it failed, -1 if skipped."}, []string{"provider"})
 	m.lastAudit = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: ns, Subsystem: "audit", Name: "last_run_timestamp_seconds", Help: "Unix time of the last completed audit."})
 	m.totalWaste = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: ns, Subsystem: "audit", Name: "total_monthly_waste_usd", Help: "Total potential monthly savings."})
-	for _, c := range []prometheus.Collector{m.waste, m.findings, m.providerUp, m.lastAudit, m.totalWaste} {
+	m.open = newFindingsCollector()
+	for _, c := range []prometheus.Collector{m.waste, m.findings, m.providerUp, m.lastAudit, m.totalWaste, m.open} {
 		f(c)
 	}
 	return m
@@ -154,6 +156,7 @@ func (m *Metrics) ObserveAudit(s *audit.AuditSummary) {
 	}
 	m.totalWaste.Set(s.TotalMonthlySavingsUSD)
 	m.lastAudit.Set(float64(s.GeneratedAt.Unix()))
+	m.open.observe(s)
 }
 
 // UsageCollector exports month-to-date spend and current window usage.
