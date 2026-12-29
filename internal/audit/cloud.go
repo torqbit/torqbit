@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// Helpers shared by the cloud scanners and the demo dataset, so demo output
-// is produced by exactly the same rules as live scans.
+// Cloud sizes and list prices, and CPU statistics.
 
 // sizeLadder orders AWS-style size suffixes from smallest to largest, with a
 // relative cost factor (large = 1).
@@ -211,37 +210,6 @@ func DownsizeCloudSQLTier(tier string) (string, bool) {
 // doVolumeGBMonth is the DigitalOcean block storage price.
 const doVolumeGBMonth = 0.10
 
-// --- finding constructors shared by live scanners and the demo ------------
-
-func vmFinding(p Provider, id, name, account, region, curType, recType string, curHourly, recHourly float64, cpu VMCPU, lookbackDays int, cmd string) WasteFinding {
-	cur := curHourly * HoursPerMonth
-	rec := recHourly * HoursPerMonth
-	return WasteFinding{
-		ID:           fmt.Sprintf("%s/vm/%s", p, id),
-		Provider:     p,
-		Category:     CategoryVMIdle,
-		Account:      account,
-		Region:       region,
-		ResourceType: "VirtualMachine",
-		ResourceID:   id,
-		ResourceName: name,
-		Current:      curType,
-		Recommended:  recType,
-		Utilization:  fmt.Sprintf("cpu avg %.1f%% / p95 hour %.1f%% / busiest hour %.1f%% (%dd)", cpu.Avg, cpu.P95Hourly, cpu.MaxHourly, lookbackDays),
-		Reason: fmt.Sprintf("Average CPU over %d days is %.1f%% and the 95th-percentile hour is %.1f%%; after resizing, that hour stays under 60%%. Short spikes (busiest sample %.0f%%) are ignored.",
-			lookbackDays, cpu.Avg, cpu.P95Hourly, cpu.Max1m),
-		MonthlyCostUSD:    cur,
-		MonthlySavingsUSD: cur - rec,
-		Metrics: map[string]float64{"cpu_avg_pct": cpu.Avg, "cpu_p95_hourly_pct": cpu.P95Hourly,
-			"cpu_max_hourly_pct": cpu.MaxHourly, "cpu_max_pct": cpu.Max1m},
-		Actions: []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: fmt.Sprintf("Resize %s from %s to %s (requires a stop/start)", id, curType, recType),
-			Command:     cmd,
-		}},
-	}
-}
-
 // VMCPU summarises a VM's CPU utilization (percent) over the lookback window,
 // computed from hourly averages.
 type VMCPU struct {
@@ -279,37 +247,4 @@ func percentile(sorted []float64, q float64) float64 {
 	}
 	i := int(math.Ceil(q*float64(len(sorted)))) - 1
 	return sorted[max(0, min(i, len(sorted)-1))]
-}
-
-// vmSteps picks how far to downsize. Each step halves the vCPUs, which
-// roughly doubles CPU %. Sizing uses hourly averages, not per-hour maxima:
-// those are the busiest single minute, and nearly every VM briefly hits
-// 90-100% (boot, patching, cron), which would rule out every VM.
-//   - 1 step: the 95th-percentile hour stays under 60% and the busiest hour
-//     under 100% afterwards.
-//   - 2 steps: the VM is nearly idle (average under 2%) and even quartered
-//     its 95th-percentile hour stays under 60% and its busiest hour under 100%.
-func vmSteps(c VMCPU) int {
-	switch {
-	case c.Avg < 2 && c.P95Hourly < 15 && c.MaxHourly < 25:
-		return 2
-	case c.P95Hourly < 30 && c.MaxHourly < 50:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func awsResizeCmd(region, id, rec string) string {
-	return fmt.Sprintf("aws ec2 stop-instances --region %[1]s --instance-ids %[2]s && aws ec2 wait instance-stopped --region %[1]s --instance-ids %[2]s && aws ec2 modify-instance-attribute --region %[1]s --instance-id %[2]s --instance-type '{\"Value\": \"%[3]s\"}' && aws ec2 start-instances --region %[1]s --instance-ids %[2]s",
-		region, id, rec)
-}
-
-func gcpResizeCmd(project, zone, name, rec string) string {
-	return fmt.Sprintf("gcloud compute instances stop %[1]s --project %[2]s --zone %[3]s && gcloud compute instances set-machine-type %[1]s --project %[2]s --zone %[3]s --machine-type %[4]s && gcloud compute instances start %[1]s --project %[2]s --zone %[3]s",
-		shellQuote(name), project, zone, rec)
-}
-
-func doResizeCmd(id int, slug string) string {
-	return fmt.Sprintf("doctl compute droplet-action power-off %[1]d --wait && doctl compute droplet-action resize %[1]d --size %[2]s --wait && doctl compute droplet-action power-on %[1]d --wait", id, slug)
 }

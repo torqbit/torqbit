@@ -38,14 +38,12 @@ type (
 	}
 )
 
-// AWSScanner finds idle EC2 instances, idle RDS instances and unattached EBS
+// AWSScanner collects EC2 instances, RDS instances and unattached EBS
 // volumes. Required IAM: ec2:Describe*, rds:DescribeDBInstances,
 // cloudwatch:GetMetricData, sts:GetCallerIdentity.
 type AWSScanner struct {
 	cfg        config.AWSAuditConfig
 	lookback   int
-	vmIdlePct  float64
-	dbIdlePct  float64
 	log        *slog.Logger
 	now        func() time.Time
 	newClients func(region string) (ec2API, rdsAPI, cloudwatchAPI)
@@ -56,13 +54,13 @@ func NewAWSScanner(a config.AuditConfig, log *slog.Logger) *AWSScanner {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &AWSScanner{cfg: a.AWS, lookback: max(a.LookbackDays, 1), vmIdlePct: a.VMIdleCPUPercent, dbIdlePct: a.DBIdleCPUPercent, log: log, now: time.Now}
+	return &AWSScanner{cfg: a.AWS, lookback: max(a.LookbackDays, 1), log: log, now: time.Now}
 }
 
-// Name implements Scanner.
+// Name implements Collector.
 func (s *AWSScanner) Name() Provider { return ProviderAWS }
 
-// Detect implements Scanner. It looks for credential sources without making
+// Detect implements Collector. It looks for credential sources without making
 // network calls (an IMDS probe would stall for seconds off EC2). Instance
 // profiles without env configuration need `--providers aws`.
 func (s *AWSScanner) Detect() (bool, string) {
@@ -85,8 +83,8 @@ func (s *AWSScanner) Detect() (bool, string) {
 	return false, "no AWS credentials found in environment or ~/.aws"
 }
 
-// Scan implements Scanner.
-func (s *AWSScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
+// Discover implements Collector.
+func (s *AWSScanner) Discover(ctx context.Context) (*Inventory, error) {
 	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithAppID("torqbit-auditor")}
 	if s.cfg.Profile != "" {
 		opts = append(opts, awsconfig.WithSharedConfigProfile(s.cfg.Profile))
@@ -119,30 +117,85 @@ func (s *AWSScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
 		return nil, err
 	}
 
+	inv := &Inventory{}
+	var mu sync.Mutex
+	err = eachRegion(regions, func(region string) error {
+		e, r, _ := s.newClients(region)
+		var errs []error
+		for _, part := range []struct {
+			name string
+			kind Kind
+			list func() ([]*Resource, error)
+		}{
+			{"ec2", KindVM, func() ([]*Resource, error) { return s.listEC2(ctx, e, account, region) }},
+			{"rds", KindDatabase, func() ([]*Resource, error) { return s.listRDS(ctx, r, account, region) }},
+			{"ebs", KindVolume, func() ([]*Resource, error) { return s.listEBS(ctx, e, account, region) }},
+		} {
+			rs, err := part.list()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", part.name, err))
+				continue
+			}
+			mu.Lock()
+			inv.Resources = append(inv.Resources, rs...)
+			if account != "" {
+				inv.Scopes = append(inv.Scopes, Scope{Account: account, Region: region, Kind: part.kind})
+			}
+			mu.Unlock()
+		}
+		return errors.Join(errs...)
+	})
+	return inv, err
+}
+
+// eachRegion runs fn for up to four regions at a time.
+func eachRegion(regions []string, fn func(string) error) error {
 	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		findings []WasteFinding
-		errs     []error
-		sem      = make(chan struct{}, 4)
+		wg   sync.WaitGroup
+		sem  = make(chan struct{}, 4)
+		errs = make([]error, len(regions))
 	)
-	for _, r := range regions {
+	for i, r := range regions {
 		wg.Add(1)
-		go func(region string) {
+		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			f, err := s.scanRegion(ctx, account, region)
-			mu.Lock()
-			defer mu.Unlock()
-			findings = append(findings, f...)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", region, err))
+			if err := fn(r); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", r, err)
 			}
-		}(r)
+		}()
 	}
 	wg.Wait()
-	return findings, errors.Join(errs...)
+	return errors.Join(errs...)
+}
+
+// Metrics implements Collector.
+func (s *AWSScanner) Metrics(ctx context.Context, rs []*Resource) error {
+	vms, dbs := map[string][]*Resource{}, map[string][]*Resource{}
+	regions := map[string]bool{}
+	for _, r := range rs {
+		switch r.Kind {
+		case KindVM:
+			vms[r.Region] = append(vms[r.Region], r)
+		case KindDatabase:
+			dbs[r.Region] = append(dbs[r.Region], r)
+		default:
+			continue
+		}
+		regions[r.Region] = true
+	}
+	return eachRegion(sortedKeys(regions), func(region string) error {
+		_, _, cw := s.newClients(region)
+		var errs []error
+		if err := s.measureEC2(ctx, cw, vms[region]); err != nil {
+			errs = append(errs, fmt.Errorf("ec2: %w", err))
+		}
+		if err := s.measureRDS(ctx, cw, dbs[region]); err != nil {
+			errs = append(errs, fmt.Errorf("rds: %w", err))
+		}
+		return errors.Join(errs...)
+	})
 }
 
 func (s *AWSScanner) regions(ctx context.Context, def string) ([]string, error) {
@@ -164,31 +217,8 @@ func (s *AWSScanner) regions(ctx context.Context, def string) ([]string, error) 
 	return s.cfg.Regions, nil
 }
 
-func (s *AWSScanner) scanRegion(ctx context.Context, account, region string) ([]WasteFinding, error) {
-	e, r, cw := s.newClients(region)
-	var out []WasteFinding
-	var errs []error
-	if f, err := s.scanEC2(ctx, e, cw, account, region); err != nil {
-		errs = append(errs, fmt.Errorf("ec2: %w", err))
-	} else {
-		out = append(out, f...)
-	}
-	if f, err := s.scanRDS(ctx, r, cw, account, region); err != nil {
-		errs = append(errs, fmt.Errorf("rds: %w", err))
-	} else {
-		out = append(out, f...)
-	}
-	if f, err := s.scanEBS(ctx, e, account, region); err != nil {
-		errs = append(errs, fmt.Errorf("ebs: %w", err))
-	} else {
-		out = append(out, f...)
-	}
-	return out, errors.Join(errs...)
-}
-
-func (s *AWSScanner) scanEC2(ctx context.Context, e ec2API, cw cloudwatchAPI, account, region string) ([]WasteFinding, error) {
-	type inst struct{ id, name, typ string }
-	var insts []inst
+func (s *AWSScanner) listEC2(ctx context.Context, e ec2API, account, region string) ([]*Resource, error) {
+	var out []*Resource
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
 	p := ec2.NewDescribeInstancesPaginator(e, &ec2.DescribeInstancesInput{
 		Filters: []ec2types.Filter{{Name: aws.String("instance-state-name"), Values: []string{"running"}}},
@@ -206,62 +236,47 @@ func (s *AWSScanner) scanEC2(ctx context.Context, e ec2API, cw cloudwatchAPI, ac
 				if tagValue(i.Tags, "torqbit.io/ignore") == "true" {
 					continue
 				}
-				insts = append(insts, inst{aws.ToString(i.InstanceId), tagValue(i.Tags, "Name"), string(i.InstanceType)})
+				r := awsVM(account, region, aws.ToString(i.InstanceId), tagValue(i.Tags, "Name"), string(i.InstanceType)).setTags(ec2Tags(i.Tags))
+				r.NoData = true
+				out = append(out, r)
 			}
 		}
-	}
-	if len(insts) == 0 {
-		return nil, nil
-	}
-	ids := make([]string, len(insts))
-	for i, in := range insts {
-		ids[i] = in.id
-	}
-	stats, err := s.metricStats(ctx, cw, "AWS/EC2", "InstanceId", ids, "CPUUtilization")
-	if err != nil {
-		return nil, err
-	}
-	var out []WasteFinding
-	for _, in := range insts {
-		st, ok := stats[in.id]
-		if !ok || st.points < s.lookback*24/2 {
-			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", "not enough CPU history")
-			continue
-		}
-		cpu := st.cpu()
-		if cpu.Avg >= s.vmIdlePct {
-			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", "average CPU at or above vm_idle_cpu_percent",
-				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
-			continue
-		}
-		steps := vmSteps(cpu)
-		if steps == 0 {
-			s.log.Debug("ec2 instance skipped", "instance", in.id, "type", in.typ, "reason", skipPeakCPU,
-				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
-			continue
-		}
-		rec, ok := DownsizeInstanceType(in.typ, steps, "nano")
-		if !ok {
-			continue
-		}
-		cur, ok1 := AWSHourlyPrice(in.typ)
-		nxt, ok2 := AWSHourlyPrice(rec)
-		if !ok1 || !ok2 {
-			s.log.Debug("no price for instance type", "type", in.typ)
-			continue
-		}
-		cmd := awsResizeCmd(region, in.id, rec)
-		out = append(out, vmFinding(ProviderAWS, in.id, in.name, account, region, in.typ, rec, cur, nxt, cpu, s.lookback, cmd))
 	}
 	return out, nil
 }
 
-func (s *AWSScanner) scanRDS(ctx context.Context, r rdsAPI, cw cloudwatchAPI, account, region string) ([]WasteFinding, error) {
-	type db struct {
-		id, class, engine string
-		multiAZ           bool
+func awsVM(account, region, id, name, typ string) *Resource {
+	return &Resource{Kind: KindVM, Provider: ProviderAWS, Account: account, Region: region, Type: "VirtualMachine", ID: id, Name: name,
+		findingID: "aws/vm/" + id, VM: &VMSpec{Size: typ}}
+}
+
+func (s *AWSScanner) measureEC2(ctx context.Context, cw cloudwatchAPI, rs []*Resource) error {
+	stats, err := s.metricStats(ctx, cw, "AWS/EC2", "InstanceId", resourceIDs(rs), "CPUUtilization")
+	if err != nil {
+		return err
 	}
-	var dbs []db
+	for _, r := range rs {
+		st, ok := stats[r.ID]
+		if !ok || st.points < s.lookback*24/2 {
+			r.Skip = skipHistory
+			continue
+		}
+		r.setCPU(st.cpu())
+		r.NoData = false
+	}
+	return nil
+}
+
+func resourceIDs(rs []*Resource) []string {
+	ids := make([]string, len(rs))
+	for i, r := range rs {
+		ids[i] = r.ID
+	}
+	return ids
+}
+
+func (s *AWSScanner) listRDS(ctx context.Context, r rdsAPI, account, region string) ([]*Resource, error) {
+	var out []*Resource
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
 	p := rds.NewDescribeDBInstancesPaginator(r, &rds.DescribeDBInstancesInput{})
 	for p.HasMorePages() {
@@ -276,104 +291,45 @@ func (s *AWSScanner) scanRDS(ctx context.Context, r rdsAPI, cw cloudwatchAPI, ac
 			if d.InstanceCreateTime != nil && d.InstanceCreateTime.After(cutoff) {
 				continue
 			}
-			dbs = append(dbs, db{aws.ToString(d.DBInstanceIdentifier), aws.ToString(d.DBInstanceClass), aws.ToString(d.Engine), aws.ToBool(d.MultiAZ)})
-		}
-	}
-	if len(dbs) == 0 {
-		return nil, nil
-	}
-	ids := make([]string, len(dbs))
-	for i, d := range dbs {
-		ids[i] = d.id
-	}
-	cpu, err := s.metricStats(ctx, cw, "AWS/RDS", "DBInstanceIdentifier", ids, "CPUUtilization")
-	if err != nil {
-		return nil, err
-	}
-	conns, err := s.metricStats(ctx, cw, "AWS/RDS", "DBInstanceIdentifier", ids, "DatabaseConnections")
-	if err != nil {
-		return nil, err
-	}
-	var out []WasteFinding
-	for _, d := range dbs {
-		c, okc := cpu[d.id]
-		n, okn := conns[d.id]
-		if !okc || !okn {
-			continue
-		}
-		hourly, ok := AWSHourlyPrice(d.class)
-		if !ok {
-			s.log.Debug("no price for db class", "class", d.class)
-			continue
-		}
-		if d.multiAZ {
-			hourly *= 2
-		}
-		f, ok := rdsFinding(account, region, d.id, d.class, d.engine, d.multiAZ, hourly, c.avg, c.cpu().MaxHourly, n.max, s.dbIdlePct, s.lookback)
-		if ok {
-			out = append(out, f)
+			tags := map[string]string{}
+			for _, t := range d.TagList {
+				tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
+			}
+			db := awsDatabase(account, region, aws.ToString(d.DBInstanceIdentifier), aws.ToString(d.DBInstanceClass), aws.ToString(d.Engine), aws.ToBool(d.MultiAZ)).setTags(tags)
+			db.NoData = true
+			out = append(out, db)
 		}
 	}
 	return out, nil
 }
 
-// rdsFinding applies the idle-database rules to one RDS instance.
-func rdsFinding(account, region, id, class, engine string, multiAZ bool, hourly, avgCPU, maxCPU, maxConns, idlePct float64, lookback int) (WasteFinding, bool) {
-	f := WasteFinding{
-		ID:           "aws/rds/" + id,
-		Provider:     ProviderAWS,
-		Category:     CategoryDatabaseIdle,
-		Account:      account,
-		Region:       region,
-		ResourceType: "RDSInstance",
-		ResourceID:   id,
-		ResourceName: fmt.Sprintf("%s (%s)", id, engine),
-		Current:      class + map[bool]string{true: " multi-az"}[multiAZ],
-		Utilization:  fmt.Sprintf("cpu avg %.1f%%, max conns %.0f (%dd)", avgCPU, maxConns, lookback),
-		Metrics:      map[string]float64{"cpu_avg_pct": avgCPU, "cpu_max_pct": maxCPU, "connections_max": maxConns},
-	}
-	cost := hourly * HoursPerMonth
-	f.MonthlyCostUSD = cost
-	switch {
-	case maxConns < 1:
-		f.Recommended = "snapshot and delete"
-		f.Reason = fmt.Sprintf("No client connections in %d days.", lookback)
-		f.MonthlySavingsUSD = cost
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Delete with a final snapshot (restorable at any time)",
-			Command: fmt.Sprintf("aws rds delete-db-instance --region %s --db-instance-identifier %s --final-db-snapshot-identifier %s-torqbit-final-%s",
-				region, shellQuote(id), id, time.Now().UTC().Format("20060102")),
-			Destructive: true,
-		}}
-	case avgCPU < idlePct && maxCPU < 40:
-		rec, ok := DownsizeInstanceType(class, 1, "micro")
-		if !ok {
-			return f, false
-		}
-		nxt, ok := AWSHourlyPrice(rec)
-		if !ok {
-			return f, false
-		}
-		if multiAZ {
-			nxt *= 2
-		}
-		f.Recommended = rec
-		f.Reason = fmt.Sprintf("Average CPU %.1f%% is below %.0f%% over %d days.", avgCPU, idlePct, lookback)
-		f.MonthlySavingsUSD = cost - nxt*HoursPerMonth
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: fmt.Sprintf("Change instance class to %s in the next maintenance window", rec),
-			Command:     fmt.Sprintf("aws rds modify-db-instance --region %s --db-instance-identifier %s --db-instance-class %s --no-apply-immediately", region, shellQuote(id), rec),
-		}}
-	default:
-		return f, false
-	}
-	return f, true
+func awsDatabase(account, region, id, class, engine string, multiAZ bool) *Resource {
+	return &Resource{Kind: KindDatabase, Provider: ProviderAWS, Account: account, Region: region, Type: "RDSInstance", ID: id, Name: id,
+		findingID: "aws/rds/" + id, displayName: fmt.Sprintf("%s (%s)", id, engine), DB: &DBSpec{Class: class, HA: multiAZ, Nodes: 1}}
 }
 
-func (s *AWSScanner) scanEBS(ctx context.Context, e ec2API, account, region string) ([]WasteFinding, error) {
-	var out []WasteFinding
+func (s *AWSScanner) measureRDS(ctx context.Context, cw cloudwatchAPI, rs []*Resource) error {
+	ids := resourceIDs(rs)
+	cpu, err := s.metricStats(ctx, cw, "AWS/RDS", "DBInstanceIdentifier", ids, "CPUUtilization")
+	if err != nil {
+		return err
+	}
+	conns, err := s.metricStats(ctx, cw, "AWS/RDS", "DBInstanceIdentifier", ids, "DatabaseConnections")
+	if err != nil {
+		return err
+	}
+	for _, r := range rs {
+		c, okc := cpu[r.ID]
+		n, okn := conns[r.ID]
+		if okc && okn {
+			r.setUsage(c.avg, c.cpu().MaxHourly, n.max, true)
+		}
+	}
+	return nil
+}
+
+func (s *AWSScanner) listEBS(ctx context.Context, e ec2API, account, region string) ([]*Resource, error) {
+	var out []*Resource
 	p := ec2.NewDescribeVolumesPaginator(e, &ec2.DescribeVolumesInput{
 		Filters: []ec2types.Filter{{Name: aws.String("status"), Values: []string{"available"}}},
 	})
@@ -392,10 +348,16 @@ func (s *AWSScanner) scanEBS(ctx context.Context, e ec2API, account, region stri
 			if v.CreateTime != nil {
 				age = int(s.now().Sub(*v.CreateTime).Hours() / 24)
 			}
-			out = append(out, ebsFinding(account, region, aws.ToString(v.VolumeId), tagValue(v.Tags, "Name"), string(v.VolumeType), size, age, cost))
+			out = append(out, awsVolume(account, region, aws.ToString(v.VolumeId), tagValue(v.Tags, "Name"), string(v.VolumeType), size, age, cost).setTags(ec2Tags(v.Tags)))
 		}
 	}
 	return out, nil
+}
+
+func awsVolume(account, region, id, name, volType string, sizeGiB int64, ageDays int, cost float64) *Resource {
+	return &Resource{Kind: KindVolume, Provider: ProviderAWS, Account: account, Region: region, Type: "EBSVolume", ID: id, Name: firstNonEmpty(name, id),
+		MonthlyCostUSD: cost, findingID: "aws/ebs/" + id,
+		Volume: &VolumeSpec{Size: fmt.Sprintf("%s %dGiB", volType, sizeGiB), Idle: fmt.Sprintf("unattached, %dd old", ageDays)}}
 }
 
 func ebsMonthlyCost(volType string, sizeGiB, iops, throughput int64) float64 {
@@ -407,32 +369,6 @@ func ebsMonthlyCost(volType string, sizeGiB, iops, throughput int64) float64 {
 		c += float64(max(iops-3000, 0))*0.005 + float64(max(throughput-125, 0))*0.04
 	}
 	return c
-}
-
-func ebsFinding(account, region, id, name, volType string, sizeGiB int64, ageDays int, cost float64) WasteFinding {
-	return WasteFinding{
-		ID:                "aws/ebs/" + id,
-		Provider:          ProviderAWS,
-		Category:          CategoryOrphanedVolume,
-		Account:           account,
-		Region:            region,
-		ResourceType:      "EBSVolume",
-		ResourceID:        id,
-		ResourceName:      firstNonEmpty(name, id),
-		Current:           fmt.Sprintf("%s %dGiB, unattached", volType, sizeGiB),
-		Recommended:       "snapshot and delete",
-		Utilization:       fmt.Sprintf("unattached, %dd old", ageDays),
-		Reason:            "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
-		MonthlyCostUSD:    cost,
-		MonthlySavingsUSD: cost,
-		Actions: []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Snapshot the volume, wait for it to complete, then delete the volume",
-			Command: fmt.Sprintf(`SNAP=$(aws ec2 create-snapshot --region %[1]s --volume-id %[2]s --description "torqbit backup of %[2]s" --query SnapshotId --output text) && aws ec2 wait snapshot-completed --region %[1]s --snapshot-ids "$SNAP" && aws ec2 delete-volume --region %[1]s --volume-id %[2]s`,
-				region, id),
-			Destructive: true,
-		}},
-	}
 }
 
 type metricStat struct {
@@ -514,6 +450,14 @@ func tagValue(tags []ec2types.Tag, key string) string {
 		}
 	}
 	return ""
+}
+
+func ec2Tags(tags []ec2types.Tag) map[string]string {
+	out := make(map[string]string, len(tags))
+	for _, t := range tags {
+		out[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
+	return out
 }
 
 func firstNonEmpty(v ...string) string {

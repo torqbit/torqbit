@@ -137,3 +137,30 @@ func TestEmptyKeysOnlyFailGateway(t *testing.T) {
 		t.Fatal("gateway validation must reject empty keys")
 	}
 }
+
+func TestServerSettingsAndExplicitKeys(t *testing.T) {
+	c := Default()
+	if c.Server.DataDir != "" || c.Audit.IsSet("vm_idle_cpu_percent") {
+		t.Errorf("defaults: %+v", c.Server)
+	}
+	if err := Parse([]byte("server: {data_dir: /data, rules_dir: /rules}\naudit: {vm_idle_cpu_percent: 5, kubernetes: {headroom_percent: 25, min_memory_mib: }}\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Server.DataDir != "/data" || c.Server.RulesDir != "/rules" {
+		t.Errorf("server: %+v", c.Server)
+	}
+	for key, want := range map[string]bool{"vm_idle_cpu_percent": true, "kubernetes.headroom_percent": true,
+		"kubernetes.min_memory_mib": false, "db_idle_cpu_percent": false} {
+		if c.Audit.IsSet(key) != want {
+			t.Errorf("IsSet(%s) = %v", key, !want)
+		}
+	}
+	t.Setenv("TORQBIT_DATA_DIR", "/env")
+	p := filepath.Join(t.TempDir(), "q.yaml")
+	if err := os.WriteFile(p, []byte("server: {data_dir: /data}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(p, true); err != nil || c.Server.DataDir != "/env" {
+		t.Errorf("TORQBIT_DATA_DIR does not win: %+v %v", c, err)
+	}
+}

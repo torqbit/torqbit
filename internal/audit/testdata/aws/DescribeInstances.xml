@@ -1,0 +1,14 @@
+<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet>
+<item><instancesSet>
+<item><instanceId>i-idle</instanceId><instanceType>m5.2xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime><tagSet><item><key>Name</key><value>reporting</value></item><item><key>team</key><value>data</value></item></tagSet></item>
+<item><instanceId>i-nearly-zero</instanceId><instanceType>c5.4xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime></item>
+<item><instanceId>i-busy</instanceId><instanceType>m5.xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime></item>
+<item><instanceId>i-peaky</instanceId><instanceType>m5.xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime></item>
+</instancesSet></item>
+<item><instancesSet>
+<item><instanceId>i-short-history</instanceId><instanceType>m5.xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime></item>
+<item><instanceId>i-new</instanceId><instanceType>m5.xlarge</instanceType><launchTime>{{daysAgo 2}}</launchTime></item>
+<item><instanceId>i-ignored</instanceId><instanceType>m5.xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime><tagSet><item><key>torqbit.io/ignore</key><value>true</value></item></tagSet></item>
+<item><instanceId>i-unpriced</instanceId><instanceType>p4d.24xlarge</instanceType><launchTime>{{daysAgo 90}}</launchTime></item>
+</instancesSet></item>
+</reservationSet></DescribeInstancesResponse>

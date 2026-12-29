@@ -1,0 +1,108 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "api-1"
+   },
+   "containers": [
+    {
+     "name": "app",
+     "usage": {
+      "cpu": "300m",
+      "memory": "800Mi"
+     }
+    },
+    {
+     "name": "envoy",
+     "usage": {
+      "cpu": "30m",
+      "memory": "60Mi"
+     }
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "api-2"
+   },
+   "containers": [
+    {
+     "name": "app",
+     "usage": {
+      "cpu": "250m",
+      "memory": "900Mi"
+     }
+    },
+    {
+     "name": "envoy",
+     "usage": {
+      "cpu": "20m",
+      "memory": "61Mi"
+     }
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "tight-0"
+   },
+   "containers": [
+    {
+     "name": "db",
+     "usage": {
+      "cpu": "900m",
+      "memory": "1900Mi"
+     }
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "namespace": "batch",
+    "name": "job-1"
+   },
+   "containers": [
+    {
+     "name": "j",
+     "usage": {
+      "cpu": "10m",
+      "memory": "10Mi"
+     }
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "debug"
+   },
+   "containers": [
+    {
+     "name": "sh",
+     "usage": {
+      "cpu": "5m",
+      "memory": "10Mi"
+     }
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "name": "dns"
+   },
+   "containers": [
+    {
+     "name": "dns",
+     "usage": {
+      "cpu": "5m",
+      "memory": "10Mi"
+     }
+    }
+   ]
+  }
+ ]
+}

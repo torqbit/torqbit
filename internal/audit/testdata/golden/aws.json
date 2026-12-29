@@ -1,0 +1,170 @@
+[
+ {
+  "id": "aws/ebs/vol-gp2",
+  "provider": "aws",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "EBSVolume",
+  "resource_id": "vol-gp2",
+  "resource_name": "old data",
+  "current": "gp2 1000GiB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "unattached, 142d old",
+  "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
+  "monthly_cost_usd": 100,
+  "monthly_savings_usd": 100,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the volume, wait for it to complete, then delete the volume",
+    "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-gp2 --description \"torqbit backup of vol-gp2\" --query SnapshotId --output text) && aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" && aws ec2 delete-volume --region us-east-1 --volume-id vol-gp2",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "aws/ebs/vol-io1",
+  "provider": "aws",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "EBSVolume",
+  "resource_id": "vol-io1",
+  "resource_name": "vol-io1",
+  "current": "io1 200GiB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "unattached, 61d old",
+  "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
+  "monthly_cost_usd": 285,
+  "monthly_savings_usd": 285,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Snapshot the volume, wait for it to complete, then delete the volume",
+    "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-io1 --description \"torqbit backup of vol-io1\" --query SnapshotId --output text) && aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" && aws ec2 delete-volume --region us-east-1 --volume-id vol-io1",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "aws/rds/db-quiet",
+  "provider": "aws",
+  "category": "database-downsize",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "RDSInstance",
+  "resource_id": "db-quiet",
+  "resource_name": "db-quiet (postgres)",
+  "current": "db.r5.2xlarge multi-az",
+  "recommended": "db.r5.xlarge",
+  "utilization": "cpu avg 4.0%, max conns 34 (7d)",
+  "reason": "Average CPU 4.0% is below 10% over 7 days.",
+  "monthly_cost_usd": 1460,
+  "monthly_savings_usd": 730,
+  "metrics": {
+   "connections_max": 34,
+   "cpu_avg_pct": 4,
+   "cpu_max_pct": 4
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Change instance class to db.r5.xlarge in the next maintenance window",
+    "command": "aws rds modify-db-instance --region us-east-1 --db-instance-identifier db-quiet --db-instance-class db.r5.xlarge --no-apply-immediately"
+   }
+  ]
+ },
+ {
+  "id": "aws/rds/db-unused",
+  "provider": "aws",
+  "category": "database-downsize",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "RDSInstance",
+  "resource_id": "db-unused",
+  "resource_name": "db-unused (mysql)",
+  "current": "db.m5.large",
+  "recommended": "snapshot and delete",
+  "utilization": "cpu avg 1.5%, max conns 0 (7d)",
+  "reason": "No client connections in 7 days.",
+  "monthly_cost_usd": 124.83000000000001,
+  "monthly_savings_usd": 124.83000000000001,
+  "metrics": {
+   "connections_max": 0,
+   "cpu_avg_pct": 1.5,
+   "cpu_max_pct": 1.5
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Delete with a final snapshot (restorable at any time)",
+    "command": "aws rds delete-db-instance --region us-east-1 --db-instance-identifier db-unused --final-db-snapshot-identifier db-unused-torqbit-final-DATE",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "aws/vm/i-idle",
+  "provider": "aws",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "VirtualMachine",
+  "resource_id": "i-idle",
+  "resource_name": "reporting",
+  "current": "m5.2xlarge",
+  "recommended": "m5.xlarge",
+  "utilization": "cpu avg 2.5% / p95 hour 2.5% / busiest hour 2.5% (7d)",
+  "reason": "Average CPU over 7 days is 2.5% and the 95th-percentile hour is 2.5%; after resizing, that hour stays under 60%. Short spikes (busiest sample 88%) are ignored.",
+  "monthly_cost_usd": 280.32,
+  "monthly_savings_usd": 140.16,
+  "metrics": {
+   "cpu_avg_pct": 2.5,
+   "cpu_max_hourly_pct": 2.5,
+   "cpu_max_pct": 88,
+   "cpu_p95_hourly_pct": 2.5
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize i-idle from m5.2xlarge to m5.xlarge (requires a stop/start)",
+    "command": "aws ec2 stop-instances --region us-east-1 --instance-ids i-idle && aws ec2 wait instance-stopped --region us-east-1 --instance-ids i-idle && aws ec2 modify-instance-attribute --region us-east-1 --instance-id i-idle --instance-type '{\"Value\": \"m5.xlarge\"}' && aws ec2 start-instances --region us-east-1 --instance-ids i-idle"
+   }
+  ]
+ },
+ {
+  "id": "aws/vm/i-nearly-zero",
+  "provider": "aws",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "resource_type": "VirtualMachine",
+  "resource_id": "i-nearly-zero",
+  "current": "c5.4xlarge",
+  "recommended": "c5.xlarge",
+  "utilization": "cpu avg 1.2% / p95 hour 1.2% / busiest hour 1.2% (7d)",
+  "reason": "Average CPU over 7 days is 1.2% and the 95th-percentile hour is 1.2%; after resizing, that hour stays under 60%. Short spikes (busiest sample 97%) are ignored.",
+  "monthly_cost_usd": 496.40000000000003,
+  "monthly_savings_usd": 372.3,
+  "metrics": {
+   "cpu_avg_pct": 1.25,
+   "cpu_max_hourly_pct": 1.25,
+   "cpu_max_pct": 97,
+   "cpu_p95_hourly_pct": 1.25
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize i-nearly-zero from c5.4xlarge to c5.xlarge (requires a stop/start)",
+    "command": "aws ec2 stop-instances --region us-east-1 --instance-ids i-nearly-zero && aws ec2 wait instance-stopped --region us-east-1 --instance-ids i-nearly-zero && aws ec2 modify-instance-attribute --region us-east-1 --instance-id i-nearly-zero --instance-type '{\"Value\": \"c5.xlarge\"}' && aws ec2 start-instances --region us-east-1 --instance-ids i-nearly-zero"
+   }
+  ]
+ }
+]

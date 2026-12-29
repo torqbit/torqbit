@@ -12,6 +12,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/torqbit/torqbit/internal/rules"
 )
 
 // HoursPerMonth is the average number of hours in a month (8760 / 12).
@@ -123,6 +125,11 @@ type WasteFinding struct {
 	MonthlySavingsUSD float64            `json:"monthly_savings_usd"`
 	Metrics           map[string]float64 `json:"metrics,omitempty"`
 	Actions           []DownsizeAction   `json:"actions,omitempty"`
+
+	// Not part of the JSON report, whose format is stable.
+	RuleID    string    `json:"-"`
+	RuleTitle string    `json:"-"`
+	Resource  *Resource `json:"-"`
 }
 
 // ProviderStatus records how a scanner run went.
@@ -151,6 +158,10 @@ type AuditSummary struct {
 	TotalMonthlySavingsUSD float64              `json:"total_monthly_savings_usd"`
 	SavingsByProvider      map[Provider]float64 `json:"savings_by_provider"`
 	SavingsByCategory      map[Category]float64 `json:"savings_by_category"`
+
+	// Results holds everything each scanner collected, before the minimum
+	// savings filter. It is not part of the JSON report.
+	Results []ScanResult `json:"-"`
 }
 
 // Scanner is implemented by every resource scanner.
@@ -162,6 +173,15 @@ type Scanner interface {
 	Detect() (ok bool, reason string)
 	// Scan performs a read-only scan.
 	Scan(ctx context.Context) ([]WasteFinding, error)
+}
+
+// ScanResult is the unfiltered outcome of one scanner.
+type ScanResult struct {
+	Provider  Provider
+	Status    string
+	Resources []*Resource
+	Scopes    []Scope // what was listed completely
+	Findings  []WasteFinding
 }
 
 // ErrNotConfigured is returned by Scan when credentials are absent; the
@@ -190,6 +210,7 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 		mu       sync.Mutex
 		wg       sync.WaitGroup
 		statuses = make([]ProviderStatus, len(scanners))
+		results  = make([]ScanResult, len(scanners))
 		all      []WasteFinding
 	)
 	for i, s := range scanners {
@@ -197,7 +218,12 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 		go func(i int, s Scanner) {
 			defer wg.Done()
 			st := ProviderStatus{Provider: s.Name()}
-			defer func() { statuses[i] = st }()
+			res := ScanResult{Provider: s.Name()}
+			defer func() {
+				statuses[i] = st
+				res.Status = st.Status
+				results[i] = res
+			}()
 			if ok, reason := s.Detect(); !ok && !opts.Explicit {
 				st.Status, st.Message = StatusSkipped, reason
 				log.Info("skipping provider", "provider", s.Name(), "reason", reason)
@@ -210,7 +236,8 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 				defer cancel()
 			}
 			start := time.Now()
-			findings, err := safeScan(sctx, s)
+			var err error
+			res, err = safeScan(sctx, s)
 			st.Duration = time.Since(start)
 			switch {
 			case errors.Is(err, ErrNotConfigured):
@@ -223,8 +250,8 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 				st.Status = StatusOK
 			}
 			// Partial results are kept even when a scanner reports an error.
-			kept := findings[:0]
-			for _, f := range findings {
+			var kept []WasteFinding
+			for _, f := range res.Findings {
 				if f.MonthlySavingsUSD >= opts.MinMonthlySavingsUSD {
 					kept = append(kept, f)
 				}
@@ -237,16 +264,25 @@ func Run(ctx context.Context, scanners []Scanner, opts RunOptions) *AuditSummary
 		}(i, s)
 	}
 	wg.Wait()
-	return Summarize(all, statuses)
+	sum := Summarize(all, statuses)
+	sum.Results = results
+	return sum
 }
 
-func safeScan(ctx context.Context, s Scanner) (f []WasteFinding, err error) {
+func safeScan(ctx context.Context, s Scanner) (res ScanResult, err error) {
+	res.Provider = s.Name()
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("scanner panicked: %v", r)
 		}
 	}()
-	return s.Scan(ctx)
+	if full, ok := s.(interface {
+		scanAll(context.Context) (ScanResult, error)
+	}); ok {
+		return full.scanAll(ctx)
+	}
+	res.Findings, err = s.Scan(ctx)
+	return res, err
 }
 
 // Summarize sorts findings by savings and computes totals.
@@ -292,25 +328,4 @@ func Summarize(findings []WasteFinding, statuses []ProviderStatus) *AuditSummary
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
-// shellQuote single-quotes s for POSIX shells.
-func shellQuote(s string) string {
-	safe := true
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == '=') {
-			safe = false
-			break
-		}
-	}
-	if safe && s != "" {
-		return s
-	}
-	out := []byte{'\''}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\'' {
-			out = append(out, `'\''`...)
-		} else {
-			out = append(out, s[i])
-		}
-	}
-	return string(append(out, '\''))
-}
+func shellQuote(s string) string { return rules.ShellQuote(s) }

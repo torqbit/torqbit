@@ -192,7 +192,7 @@ func TestDownsizeAzureSQLVCores(t *testing.T) {
 }
 
 func TestAzureDBRules(t *testing.T) {
-	base := AzureDB{Subscription: "s", Region: "eastus", Group: "rg", Server: "srv", AvgCPU: 30, MaxCPU: 70, MaxConns: 50, HaveConns: true}
+	base := azureDBCase{AzureDB: AzureDB{Subscription: "s", Region: "eastus", Group: "rg", Server: "srv"}, AvgCPU: 30, MaxCPU: 70, MaxConns: 50, HaveConns: true}
 
 	pg := base
 	pg.Kind, pg.SKU, pg.Tier, pg.MaxConns = AzurePostgresFlex, "Standard_D4ds_v5", "GeneralPurpose", 0
@@ -345,6 +345,22 @@ func fakeARM(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
 	}))
+}
+
+// azureFixture returns a scanner that talks only to srv.
+func azureFixture(srv *httptest.Server) *AzureScanner {
+	a := config.Default().Audit
+	a.Azure.Subscriptions = []string{fakeSub}
+	s := NewAzureScanner(a, nil)
+	s.cred = fakeCred{}
+	s.opts = &arm.ClientOptions{ClientOptions: policy.ClientOptions{
+		Transport: srv.Client(),
+		Cloud: cloud.Configuration{Services: map[cloud.ServiceName]cloud.ServiceConfiguration{
+			cloud.ResourceManager: {Endpoint: srv.URL, Audience: "https://management.azure.com"},
+		}},
+		Retry: policy.RetryOptions{MaxRetries: -1},
+	}}
+	return s
 }
 
 func TestAzureScanEndToEnd(t *testing.T) {

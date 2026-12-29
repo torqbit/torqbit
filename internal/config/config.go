@@ -31,6 +31,16 @@ type Config struct {
 	ModelPricing map[string]pricing.ModelPrice `yaml:"model_pricing"`
 	Audit        AuditConfig                   `yaml:"audit"`
 	Telemetry    TelemetryConfig               `yaml:"telemetry"`
+	Server       ServerConfig                  `yaml:"server"`
+}
+
+// ServerConfig configures the findings store. Everything here is off until
+// DataDir is set.
+type ServerConfig struct {
+	// DataDir holds the findings database. Empty = findings are not stored.
+	DataDir string `yaml:"data_dir"`
+	// RulesDir holds YAML files that adjust the built-in audit rules.
+	RulesDir string `yaml:"rules_dir"`
 }
 
 // ProxyConfig configures the AI token gateway listener.
@@ -118,7 +128,14 @@ type AuditConfig struct {
 	VMIdleCPUPercent float64 `yaml:"vm_idle_cpu_percent"`
 	// DBIdleCPUPercent flags databases whose average CPU is below this value.
 	DBIdleCPUPercent float64 `yaml:"db_idle_cpu_percent"`
+
+	set map[string]bool
 }
+
+// IsSet reports whether the configuration file sets an audit key, given as a
+// dotted path such as "kubernetes.headroom_percent". Explicit values take
+// precedence over rule files; defaults do not.
+func (a AuditConfig) IsSet(key string) bool { return a.set[key] }
 
 // ComputePricing is the blended on-demand price used for Kubernetes math.
 type ComputePricing struct {
@@ -267,7 +284,27 @@ func Parse(raw []byte, cfg *Config) error {
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
+	var doc struct {
+		Audit map[string]any `yaml:"audit"`
+	}
+	if err := yaml.Unmarshal([]byte(expanded), &doc); err != nil {
+		return err
+	}
+	cfg.Audit.set = map[string]bool{}
+	markSet(cfg.Audit.set, "", doc.Audit)
 	return nil
+}
+
+func markSet(set map[string]bool, prefix string, m map[string]any) {
+	for k, v := range m {
+		switch v := v.(type) {
+		case nil: // "key:" without a value keeps the default
+		case map[string]any:
+			markSet(set, prefix+k+".", v)
+		default:
+			set[prefix+k] = true
+		}
+	}
 }
 
 func (c *Config) applyEnv() {
@@ -285,6 +322,9 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("TORQBIT_CLUSTER_NAME"); v != "" {
 		c.Telemetry.ClusterName = v
+	}
+	if v := os.Getenv("TORQBIT_DATA_DIR"); v != "" {
+		c.Server.DataDir = v
 	}
 	if c.Audit.DigitalOcean.Token == "" {
 		c.Audit.DigitalOcean.Token = firstEnv("DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN")

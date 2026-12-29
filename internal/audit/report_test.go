@@ -165,7 +165,7 @@ func TestRunIsolatesProviderFailures(t *testing.T) {
 		failingScanner{errors.New("boom")},
 		failingScanner{ErrNotConfigured},
 		undetected{},
-		demoScanner{ProviderAWS, demoAWS},
+		demoScannerFor(ProviderAWS, demoAWS),
 	}, RunOptions{})
 	got := map[string]string{}
 	for _, p := range s.Providers {
@@ -180,7 +180,7 @@ func TestRunIsolatesProviderFailures(t *testing.T) {
 }
 
 func TestRunMinSavingsFilter(t *testing.T) {
-	s := Run(context.Background(), []Scanner{demoScanner{ProviderAWS, demoAWS}}, RunOptions{MinMonthlySavingsUSD: 200})
+	s := Run(context.Background(), []Scanner{demoScannerFor(ProviderAWS, demoAWS)}, RunOptions{MinMonthlySavingsUSD: 200})
 	for _, f := range s.Findings {
 		if f.MonthlySavingsUSD < 200 {
 			t.Fatalf("%s below threshold", f.ID)

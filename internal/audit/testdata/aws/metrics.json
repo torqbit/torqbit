@@ -1,0 +1,12 @@
+{"CPUUtilization/i-idle": {"avg": 2.5, "max": 88, "points": 168},
+ "CPUUtilization/i-nearly-zero": {"avg": 1.25, "max": 97, "points": 168},
+ "CPUUtilization/i-busy": {"avg": 45, "max": 99, "points": 168},
+ "CPUUtilization/i-peaky": {"avg": 1, "max": 99, "points": 168, "one_hour": 75},
+ "CPUUtilization/i-short-history": {"avg": 1, "max": 2, "points": 20},
+ "CPUUtilization/i-unpriced": {"avg": 1, "max": 2, "points": 168},
+ "CPUUtilization/db-unused": {"avg": 1.5, "max": 4, "points": 168},
+ "CPUUtilization/db-quiet": {"avg": 4, "max": 18, "points": 168},
+ "CPUUtilization/db-busy": {"avg": 50, "max": 90, "points": 168},
+ "DatabaseConnections/db-unused": {"avg": 0, "max": 0, "points": 168},
+ "DatabaseConnections/db-quiet": {"avg": 5, "max": 34, "points": 168},
+ "DatabaseConnections/db-busy": {"avg": 100, "max": 200, "points": 168}}

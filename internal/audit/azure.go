@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,19 +30,17 @@ import (
 
 const azureManagementScope = "https://management.azure.com/.default"
 
-// AzureScanner finds idle VMs, idle PostgreSQL / MySQL flexible servers and
+// AzureScanner collects VMs, PostgreSQL / MySQL flexible servers and
 // Azure SQL databases, and unattached managed disks. The built-in Reader
 // role (plus Monitoring Reader, which Reader already implies for metrics) is
 // sufficient.
 type AzureScanner struct {
-	cfg       config.AzureAuditConfig
-	lookback  int
-	vmIdlePct float64
-	dbIdlePct float64
-	log       *slog.Logger
-	now       func() time.Time
-	cred      azcore.TokenCredential
-	opts      *arm.ClientOptions
+	cfg      config.AzureAuditConfig
+	lookback int
+	log      *slog.Logger
+	now      func() time.Time
+	cred     azcore.TokenCredential
+	opts     *arm.ClientOptions
 }
 
 // NewAzureScanner builds an Azure scanner.
@@ -50,16 +49,16 @@ func NewAzureScanner(a config.AuditConfig, log *slog.Logger) *AzureScanner {
 		log = slog.Default()
 	}
 	return &AzureScanner{
-		cfg: a.Azure, lookback: max(a.LookbackDays, 1), vmIdlePct: a.VMIdleCPUPercent, dbIdlePct: a.DBIdleCPUPercent,
+		cfg: a.Azure, lookback: max(a.LookbackDays, 1),
 		log: log, now: time.Now,
 		opts: &arm.ClientOptions{ClientOptions: policy.ClientOptions{Telemetry: policy.TelemetryOptions{ApplicationID: "torqbit-auditor"}}},
 	}
 }
 
-// Name implements Scanner.
+// Name implements Collector.
 func (s *AzureScanner) Name() Provider { return ProviderAzure }
 
-// Detect implements Scanner. Managed identity on a VM is not probed (IMDS
+// Detect implements Collector. Managed identity on a VM is not probed (IMDS
 // would stall off-Azure); use `--providers azure` there.
 func (s *AzureScanner) Detect() (bool, string) {
 	switch {
@@ -81,8 +80,8 @@ func (s *AzureScanner) Detect() (bool, string) {
 	return false, "no Azure credentials found (service principal env vars, workload identity or az login)"
 }
 
-// Scan implements Scanner.
-func (s *AzureScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
+// Discover implements Collector.
+func (s *AzureScanner) Discover(ctx context.Context) (*Inventory, error) {
 	if s.cred == nil {
 		cred, err := azidentity.NewDefaultAzureCredential(nil)
 		if err != nil {
@@ -100,21 +99,45 @@ func (s *AzureScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []WasteFinding
+	inv := &Inventory{}
 	var errs []error
 	for _, sub := range subs {
-		mc, err := armmonitor.NewMetricsClient(sub, s.cred, s.opts)
-		if err != nil {
+		if err := s.discoverSubscription(ctx, sub, inv); err != nil {
 			errs = append(errs, fmt.Errorf("subscription %s: %w", sub, err))
-			continue
 		}
-		f, err := s.scanSubscription(ctx, sub, mc)
-		out = append(out, f...)
+	}
+	return inv, errors.Join(errs...)
+}
+
+// Metrics implements Collector.
+func (s *AzureScanner) Metrics(ctx context.Context, rs []*Resource) error {
+	bySub := map[string][]*Resource{}
+	for _, r := range rs {
+		if r.Skip == "" && (r.Kind == KindVM || r.Kind == KindDatabase) {
+			bySub[r.Account] = append(bySub[r.Account], r)
+		}
+	}
+	var errs []error
+	for _, sub := range sortedKeys(bySub) {
+		mc, err := armmonitor.NewMetricsClient(sub, s.cred, s.opts)
+		if err == nil {
+			err = s.forEach(ctx, len(bySub[sub]), func(i int) error {
+				r := bySub[sub][i]
+				measure := s.measureVM
+				if r.Kind == KindDatabase {
+					measure = s.measureDB
+				}
+				if err := measure(ctx, mc, r); err != nil {
+					return fmt.Errorf("%s metrics: %w", r.Name, err)
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("subscription %s: %w", sub, err))
 		}
 	}
-	return out, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 func (s *AzureScanner) subscriptions(ctx context.Context) ([]string, error) {
@@ -147,40 +170,69 @@ func (s *AzureScanner) subscriptions(ctx context.Context) ([]string, error) {
 	return subs, nil
 }
 
-func (s *AzureScanner) scanSubscription(ctx context.Context, sub string, mc *armmonitor.MetricsClient) ([]WasteFinding, error) {
-	type part func(context.Context, string, *armmonitor.MetricsClient) ([]WasteFinding, error)
-	parts := map[string]part{"vms": s.scanVMs, "disks": s.scanDisks, "postgres": s.scanPostgres, "mysql": s.scanMySQL, "sql": s.scanSQL}
+func (s *AzureScanner) discoverSubscription(ctx context.Context, sub string, inv *Inventory) error {
+	parts := []struct {
+		name  string
+		scope Scope
+		list  func(context.Context, string) ([]*Resource, error)
+	}{
+		{"vms", Scope{Account: sub, Kind: KindVM}, s.listVMs},
+		{"disks", Scope{Account: sub, Kind: KindVolume}, s.listDisks},
+		{"databases", Scope{Account: sub, Kind: KindDatabase}, s.listDatabases},
+	}
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
-		out  []WasteFinding
-		errs []error
+		errs = make([]error, len(parts))
 	)
-	for name, fn := range parts {
+	for i, part := range parts {
 		wg.Add(1)
-		go func(name string, fn part) {
+		go func() {
 			defer wg.Done()
-			f, err := fn(ctx, sub, mc)
+			rs, err := part.list(ctx, sub)
 			mu.Lock()
 			defer mu.Unlock()
-			out = append(out, f...)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				// Keep what was found, but do not claim the list is complete.
+				inv.Resources = append(inv.Resources, rs...)
+				errs[i] = fmt.Errorf("%s: %w", part.name, err)
+				return
 			}
-		}(name, fn)
+			inv.add(part.scope, rs)
+		}()
 	}
 	wg.Wait()
-	return out, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
-func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.MetricsClient) ([]WasteFinding, error) {
+// listDatabases returns what the three services list, even if one fails.
+func (s *AzureScanner) listDatabases(ctx context.Context, sub string) ([]*Resource, error) {
+	parts := []struct {
+		name string
+		list func(context.Context, string) ([]*Resource, error)
+	}{{"postgres", s.listPostgres}, {"mysql", s.listMySQL}, {"sql", s.listSQL}}
+	var wg sync.WaitGroup
+	found, errs := make([][]*Resource, len(parts)), make([]error, len(parts))
+	for i, part := range parts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var err error
+			if found[i], err = part.list(ctx, sub); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", part.name, err)
+			}
+		}()
+	}
+	wg.Wait()
+	return slices.Concat(found...), errors.Join(errs...)
+}
+
+func (s *AzureScanner) listVMs(ctx context.Context, sub string) ([]*Resource, error) {
 	c, err := armcompute.NewVirtualMachinesClient(sub, s.cred, s.opts)
 	if err != nil {
 		return nil, err
 	}
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
-	type vm struct{ id, name, rg, region, size string }
-	var vms []vm
 	power := map[string]string{} // lower-cased VM ID -> "running", "deallocated", ...
 	// statusOnly returns power state for every VM in one listing.
 	sp := c.NewListAllPager(&armcompute.VirtualMachinesClientListAllOptions{StatusOnly: to("true")})
@@ -201,18 +253,7 @@ func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.M
 		}
 	}
 
-	var (
-		mu      sync.Mutex
-		out     []WasteFinding
-		skipped = map[string]int{}
-	)
-	skip := func(name, rg, size, reason string, attrs ...any) {
-		mu.Lock()
-		skipped[reason]++
-		mu.Unlock()
-		s.log.Debug("azure vm skipped", append([]any{"subscription", sub, "resource_group", rg, "vm", name, "size", size, "reason", reason}, attrs...)...)
-	}
-
+	var out []*Resource
 	p := c.NewListAllPager(nil)
 	for p.More() {
 		page, err := p.NextPage(ctx)
@@ -223,86 +264,69 @@ func (s *AzureScanner) scanVMs(ctx context.Context, sub string, mc *armmonitor.M
 			if v.ID == nil || v.Name == nil || v.Properties == nil || v.Properties.HardwareProfile == nil || v.Properties.HardwareProfile.VMSize == nil {
 				continue
 			}
-			rg, size := resourceGroup(*v.ID), string(*v.Properties.HardwareProfile.VMSize)
+			size := string(*v.Properties.HardwareProfile.VMSize)
+			r := azureVM(sub, deref(v.Location), resourceGroup(*v.ID), *v.Name, *v.ID, size).setTags(azureTags(v.Tags))
 			switch state := power[strings.ToLower(*v.ID)]; {
 			case state != "running":
 				if state == "" {
 					state = "unknown"
 				}
-				skip(*v.Name, rg, size, "not running: compute is not billed", "power_state", state)
+				r.Skip = "not running: compute is not billed"
+				r.logAttrs = append(r.logAttrs, "power_state", state)
+				// Without a known state, do not conclude the VM was stopped.
+				r.NoData = state == "unknown"
 			case v.Properties.VirtualMachineScaleSet != nil:
-				skip(*v.Name, rg, size, "scale set member")
+				r.Skip = "scale set member"
 			case azureIsAKSNode(v.Tags):
-				skip(*v.Name, rg, size, "AKS node: covered by the k8s audit")
+				r.Skip = "AKS node: covered by the k8s audit"
 			case azureTagTrue(v.Tags, "torqbit-ignore"):
-				skip(*v.Name, rg, size, "tagged torqbit-ignore=true")
+				r.Skip = "tagged torqbit-ignore=true"
 			case v.Properties.TimeCreated != nil && v.Properties.TimeCreated.After(cutoff):
-				skip(*v.Name, rg, size, fmt.Sprintf("created less than %d days ago", s.lookback))
+				r.Skip = fmt.Sprintf("created less than %d days ago", s.lookback)
 			default:
-				vms = append(vms, vm{*v.ID, *v.Name, rg, deref(v.Location), size})
+				r.NoData = true
+				if _, ok := AzureVMHourlyPrice(size); !ok {
+					r.Skip = skipUnknownSize // no point fetching metrics
+				}
 			}
+			out = append(out, r)
 		}
 	}
+	return out, nil
+}
 
-	err = s.forEach(ctx, len(vms), func(i int) error {
-		v := vms[i]
-		if _, ok := AzureVMHourlyPrice(v.size); !ok {
-			skip(v.name, v.rg, v.size, skipUnknownSize) // no point fetching metrics
-			return nil
-		}
-		st, err := s.metrics(ctx, mc, v.id, "Percentage CPU", "Average,Maximum")
-		if err != nil {
-			return fmt.Errorf("%s metrics: %w", v.name, err)
-		}
-		cpu := st["Percentage CPU"]
-		if need := s.lookback * 24 / 2; cpu.points < need {
-			skip(v.name, v.rg, v.size, "not enough CPU history", "hourly_points", cpu.points, "needed", need)
-			return nil
-		}
-		usage := VMCPU{Avg: cpu.avg, P95Hourly: cpu.p95Avg, MaxHourly: cpu.maxAvg, Max1m: cpu.max, Hours: cpu.points}
-		cpuAttrs := []any{"cpu_avg_pct", round1(usage.Avg), "cpu_p95_hour_pct", round1(usage.P95Hourly),
-			"cpu_busiest_hour_pct", round1(usage.MaxHourly), "cpu_busiest_minute_pct", round1(usage.Max1m)}
-		if cpu.avg >= s.vmIdlePct {
-			skip(v.name, v.rg, v.size, "average CPU at or above vm_idle_cpu_percent", append(cpuAttrs, "threshold_pct", s.vmIdlePct)...)
-			return nil
-		}
-		f, why := azureVMFinding(sub, v.region, v.rg, v.name, v.size, usage, s.lookback)
-		if why != "" {
-			skip(v.name, v.rg, v.size, why, cpuAttrs...)
-			return nil
-		}
-		mu.Lock()
-		out = append(out, f)
-		mu.Unlock()
+func (s *AzureScanner) measureVM(ctx context.Context, mc *armmonitor.MetricsClient, r *Resource) error {
+	st, err := s.metrics(ctx, mc, r.ID, "Percentage CPU", "Average,Maximum")
+	if err != nil {
+		return err
+	}
+	cpu := st["Percentage CPU"]
+	if need := s.lookback * 24 / 2; cpu.points < need {
+		r.Skip = skipHistory
+		r.logAttrs = append(r.logAttrs, "hourly_points", cpu.points, "needed", need)
 		return nil
-	})
-
-	if total := len(out) + sum(skipped); total > 0 {
-		attrs := []any{"subscription", sub, "vms", total, "flagged", len(out)}
-		for _, r := range sortedKeys(skipped) {
-			attrs = append(attrs, "skipped: "+r, skipped[r])
-		}
-		s.log.Info("azure vms evaluated (--log-level debug lists each skipped VM)", attrs...)
 	}
-	return out, err
+	r.setCPU(VMCPU{Avg: cpu.avg, P95Hourly: cpu.p95Avg, MaxHourly: cpu.maxAvg, Max1m: cpu.max, Hours: cpu.points})
+	r.NoData = false
+	return nil
+}
+
+func azureTags(tags map[string]*string) map[string]string {
+	out := make(map[string]string, len(tags))
+	for k, v := range tags {
+		out[k] = deref(v)
+	}
+	return out
 }
 
 func round1(f float64) float64 { return math.Round(f*10) / 10 }
 
-func sum(m map[string]int) int {
-	n := 0
-	for _, v := range m {
-		n += v
-	}
-	return n
-}
-
-func (s *AzureScanner) scanDisks(ctx context.Context, sub string, _ *armmonitor.MetricsClient) ([]WasteFinding, error) {
+func (s *AzureScanner) listDisks(ctx context.Context, sub string) ([]*Resource, error) {
 	c, err := armcompute.NewDisksClient(sub, s.cred, s.opts)
 	if err != nil {
 		return nil, err
 	}
-	var out []WasteFinding
+	var out []*Resource
 	p := c.NewListPager(nil)
 	for p.More() {
 		page, err := p.NextPage(ctx)
@@ -328,19 +352,18 @@ func (s *AzureScanner) scanDisks(ctx context.Context, sub string, _ *armmonitor.
 			if t := firstTime(d.Properties.LastOwnershipUpdateTime, d.Properties.TimeCreated); t != nil {
 				age = int(s.now().Sub(*t).Hours() / 24)
 			}
-			out = append(out, AzureDiskFinding(sub, deref(d.Location), resourceGroup(*d.ID), *d.Name, *d.ID, sku, size, age))
+			out = append(out, azureDisk(sub, deref(d.Location), resourceGroup(*d.ID), *d.Name, *d.ID, sku, size, age).setTags(azureTags(d.Tags)))
 		}
 	}
 	return out, nil
 }
 
-func (s *AzureScanner) scanPostgres(ctx context.Context, sub string, mc *armmonitor.MetricsClient) ([]WasteFinding, error) {
+func (s *AzureScanner) listPostgres(ctx context.Context, sub string) ([]*Resource, error) {
 	c, err := armpostgresqlflexibleservers.NewServersClient(sub, s.cred, s.opts)
 	if err != nil {
 		return nil, err
 	}
-	var dbs []AzureDB
-	var ids []string
+	var out []*Resource
 	p := c.NewListBySubscriptionPager(nil)
 	for p.More() {
 		page, err := p.NextPage(ctx)
@@ -357,21 +380,19 @@ func (s *AzureScanner) scanPostgres(ctx context.Context, sub string, mc *armmoni
 			if sv.Properties.Version != nil {
 				engine += " " + string(*sv.Properties.Version)
 			}
-			dbs = append(dbs, AzureDB{Kind: AzurePostgresFlex, Subscription: sub, Region: deref(sv.Location), Group: resourceGroup(*sv.ID),
-				Server: *sv.Name, Engine: engine, SKU: *sv.SKU.Name, Tier: string(*sv.SKU.Tier), HA: ha})
-			ids = append(ids, *sv.ID)
+			out = append(out, azureServer(AzureDB{Kind: AzurePostgresFlex, Subscription: sub, Region: deref(sv.Location), Group: resourceGroup(*sv.ID),
+				Server: *sv.Name, Engine: engine, SKU: *sv.SKU.Name, Tier: string(*sv.SKU.Tier), HA: ha}, *sv.ID, sv.Tags))
 		}
 	}
-	return s.evaluateDBs(ctx, mc, dbs, ids, "cpu_percent,active_connections", "cpu_percent", "active_connections", false)
+	return out, nil
 }
 
-func (s *AzureScanner) scanMySQL(ctx context.Context, sub string, mc *armmonitor.MetricsClient) ([]WasteFinding, error) {
+func (s *AzureScanner) listMySQL(ctx context.Context, sub string) ([]*Resource, error) {
 	c, err := armmysqlflexibleservers.NewServersClient(sub, s.cred, s.opts)
 	if err != nil {
 		return nil, err
 	}
-	var dbs []AzureDB
-	var ids []string
+	var out []*Resource
 	p := c.NewListPager(nil)
 	for p.More() {
 		page, err := p.NextPage(ctx)
@@ -384,15 +405,14 @@ func (s *AzureScanner) scanMySQL(ctx context.Context, sub string, mc *armmonitor
 				continue
 			}
 			ha := sv.Properties.HighAvailability != nil && sv.Properties.HighAvailability.Mode != nil && string(*sv.Properties.HighAvailability.Mode) != "Disabled"
-			dbs = append(dbs, AzureDB{Kind: AzureMySQLFlex, Subscription: sub, Region: deref(sv.Location), Group: resourceGroup(*sv.ID),
-				Server: *sv.Name, Engine: "MySQL", SKU: *sv.SKU.Name, Tier: string(*sv.SKU.Tier), HA: ha})
-			ids = append(ids, *sv.ID)
+			out = append(out, azureServer(AzureDB{Kind: AzureMySQLFlex, Subscription: sub, Region: deref(sv.Location), Group: resourceGroup(*sv.ID),
+				Server: *sv.Name, Engine: "MySQL", SKU: *sv.SKU.Name, Tier: string(*sv.SKU.Tier), HA: ha}, *sv.ID, sv.Tags))
 		}
 	}
-	return s.evaluateDBs(ctx, mc, dbs, ids, "cpu_percent,active_connections", "cpu_percent", "active_connections", false)
+	return out, nil
 }
 
-func (s *AzureScanner) scanSQL(ctx context.Context, sub string, mc *armmonitor.MetricsClient) ([]WasteFinding, error) {
+func (s *AzureScanner) listSQL(ctx context.Context, sub string) ([]*Resource, error) {
 	sc, err := armsql.NewServersClient(sub, s.cred, s.opts)
 	if err != nil {
 		return nil, err
@@ -402,8 +422,7 @@ func (s *AzureScanner) scanSQL(ctx context.Context, sub string, mc *armmonitor.M
 		return nil, err
 	}
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
-	var dbs []AzureDB
-	var ids []string
+	var out []*Resource
 	sp := sc.NewListPager(nil)
 	for sp.More() {
 		page, err := sp.NextPage(ctx)
@@ -437,55 +456,45 @@ func (s *AzureScanner) scanSQL(ctx context.Context, sub string, mc *armmonitor.M
 					if d.Properties.HighAvailabilityReplicaCount != nil {
 						replicas = int(*d.Properties.HighAvailabilityReplicaCount)
 					}
-					dbs = append(dbs, AzureDB{Kind: AzureSQLDatabase, Subscription: sub, Region: deref(d.Location), Group: rg,
+					out = append(out, azureServer(AzureDB{Kind: AzureSQLDatabase, Subscription: sub, Region: deref(d.Location), Group: rg,
 						Server: *sv.Name, Name: *d.Name, Engine: "Azure SQL", SKU: deref(d.SKU.Name), Tier: *d.SKU.Tier,
-						VCores: int(*d.SKU.Capacity), Replicas: replicas})
-					ids = append(ids, *d.ID)
+						VCores: int(*d.SKU.Capacity), Replicas: replicas}, *d.ID, d.Tags))
 				}
 			}
 		}
 	}
-	return s.evaluateDBs(ctx, mc, dbs, ids, "cpu_percent,connection_successful", "cpu_percent", "connection_successful", true)
+	return out, nil
 }
 
-// evaluateDBs fetches CPU and connection metrics for each database and
-// applies AzureDBFinding. With connTotal, the connection metric is a count
-// of new connections (summed); otherwise it is a gauge (maximum).
-func (s *AzureScanner) evaluateDBs(ctx context.Context, mc *armmonitor.MetricsClient, dbs []AzureDB, ids []string, names, cpuMetric, connMetric string, connTotal bool) ([]WasteFinding, error) {
-	var (
-		mu  sync.Mutex
-		out []WasteFinding
-	)
-	err := s.forEach(ctx, len(dbs), func(i int) error {
-		aggs := "Average,Maximum"
-		if connTotal {
-			aggs += ",Total"
-		}
-		st, err := s.metrics(ctx, mc, ids[i], names, aggs)
-		if err != nil {
-			return fmt.Errorf("%s metrics: %w", dbs[i].Server, err)
-		}
-		cpu, ok := st[cpuMetric]
-		if !ok || cpu.points < s.lookback*24/2 {
-			return nil
-		}
-		d := dbs[i]
-		d.AvgCPU, d.MaxCPU = cpu.avg, cpu.maxAvg // busiest hour, not busiest minute
-		if c, ok := st[connMetric]; ok && c.points > 0 {
-			d.HaveConns = true
-			d.MaxConns = c.max
-			if connTotal {
-				d.MaxConns = c.total
-			}
-		}
-		if f, ok := AzureDBFinding(d, s.dbIdlePct, s.lookback); ok {
-			mu.Lock()
-			out = append(out, f)
-			mu.Unlock()
-		}
+func azureServer(d AzureDB, armID string, tags map[string]*string) *Resource {
+	r := azureDatabase(d).setTags(azureTags(tags))
+	r.ID, r.NoData = armID, true
+	return r
+}
+
+// measureDB reads CPU and connections. For Azure SQL the connection metric
+// counts new connections (summed); for flexible servers it is a gauge.
+func (s *AzureScanner) measureDB(ctx context.Context, mc *armmonitor.MetricsClient, r *Resource) error {
+	connMetric, aggs := "active_connections", "Average,Maximum"
+	isSQL := r.DB.Azure.Kind == AzureSQLDatabase
+	if isSQL {
+		connMetric, aggs = "connection_successful", aggs+",Total"
+	}
+	st, err := s.metrics(ctx, mc, r.ID, "cpu_percent,"+connMetric, aggs)
+	if err != nil {
+		return err
+	}
+	cpu, ok := st["cpu_percent"]
+	if !ok || cpu.points < s.lookback*24/2 {
 		return nil
-	})
-	return out, err
+	}
+	conns, haveConns := st[connMetric]
+	n := conns.max
+	if isSQL {
+		n = conns.total
+	}
+	r.setUsage(cpu.avg, cpu.maxAvg, n, haveConns && conns.points > 0) // busiest hour, not busiest minute
+	return nil
 }
 
 type azureStat struct {

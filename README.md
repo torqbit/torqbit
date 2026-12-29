@@ -523,6 +523,45 @@ Skip any cloud resource with the tag/label `torqbit.io/ignore=true` (AWS) or `to
 
 **About Kubernetes usage data.** `metrics-server` reports usage at one moment. Set `audit.kubernetes.samples` and `sample_interval` to take several samples per audit; `torqbit serve` also keeps a rolling 24-hour peak across audits, so its recommendations improve over a day of running.
 
+### Changing the rules
+
+Each check is a YAML file in [`rules/`](rules), with its thresholds, the savings estimate and the fix commands. To change one, put a file with the same `id` and only the fields you want to change in a directory, and set `server.rules_dir` in `quotas.yaml`:
+
+```yaml
+# my-rules/vm.yaml
+id: CLOUD-01
+trigger:
+  params:
+    avg_cpu_below_pct: 8
+```
+
+```yaml
+# my-rules/ai.yaml
+id: AI-02
+enabled: false
+```
+
+| Rule | Finds |
+|---|---|
+| `CLOUD-01` | Idle virtual machines |
+| `CLOUD-02` | Orphaned storage volumes |
+| `CLOUD-03` | Idle databases |
+| `K8S-01` | Oversized container requests |
+| `K8S-02` | Nodes that can be removed |
+| `AI-02` | Premium models used for short answers |
+
+Values set under `audit:` in `quotas.yaml` (such as `vm_idle_cpu_percent`) win over these files, and Torqbit logs a warning when they differ. The example `quotas.yaml` sets them, so remove the line there if you want the rule file to decide. Mistakes such as an unknown parameter stop Torqbit at startup. Fix commands are templates: treat the directory as trusted, because people copy those commands into a shell.
+
+### Keeping a history of findings
+
+By default, nothing is stored. With `--data-dir <directory>` (or `TORQBIT_DATA_DIR`, or `server.data_dir`), `audit` and `serve` also record findings in an SQLite database, `torqbit.db`:
+
+- Scanning again updates a finding instead of adding a new one.
+- A finding is resolved when the scan shows the problem is gone. If a scan fails, or covers only some regions, namespaces or providers, the rest is left as it was.
+- Daily metric values are kept for 30 days.
+- The database holds resource names, tags and costs, but no credentials. Only the user running Torqbit can read it. Use a local disk and one Torqbit replica.
+- `--demo` uses a separate file, `torqbit-demo.db`.
+
 ### `torqbit audit` flags
 
 | Flag | Default | |
@@ -535,6 +574,7 @@ Skip any cloud resource with the tag/label `torqbit.io/ignore=true` (AWS) or `to
 | `--namespaces` | all | Limit Kubernetes namespaces |
 | `--kubeconfig` | in-cluster, then `$KUBECONFIG` | |
 | `--min-savings` | 1 | Hide findings below this USD/month |
+| `--data-dir` | off | Also store findings in this directory (see [Keeping a history of findings](#keeping-a-history-of-findings)) |
 | `--fail-above` | 0 (off) | Exit with code 3 when total savings exceed this, for CI gates |
 | `--timeout` | 5m | Per-provider timeout |
 
@@ -639,8 +679,11 @@ Model labels are capped at 200 distinct values (`other` beyond that), because ca
 ```text
 cmd/torqbit/main.go          CLI: audit, proxy, serve, version
 internal/config              quotas.yaml loader: ${ENV} expansion, TORQBIT_* overrides, strict validation
-internal/audit               Scanner interface, concurrent runner, K8s/AWS/GCP/DO/AI scanners,
+rules                        audit rules as YAML: thresholds, savings estimate, fix templates
+internal/rules               rule loader, user rules directory
+internal/audit               K8s/AWS/GCP/Azure/DO/AI collectors, rules engine, concurrent runner,
                              demo dataset, table/markdown/JSON renderers, unified-diff patch generator
+internal/store               SQLite findings history (only with a data directory)
 internal/gateway             reverse proxy, SSE token counter, sliding-window limiter, SHA-256 cache
 internal/pricing             LLM price table with longest-prefix model matching
 internal/telemetry           Prometheus collectors, batched gzip uploader to Torqbit Cloud
@@ -648,17 +691,20 @@ deploy/helm/torqbit          Helm chart
 deploy/grafana-dashboard.json
 ```
 
-Every scanner implements:
+Every collector implements:
 
 ```go
-type Scanner interface {
+type Collector interface {
     Name() Provider
-    Detect() (ok bool, reason string)          // cheap credential check, no network
-    Scan(ctx context.Context) ([]WasteFinding, error)
+    Detect() (ok bool, reason string)                  // cheap credential check, no network
+    Discover(ctx context.Context) (*Inventory, error)  // list resources
+    Metrics(ctx context.Context, rs []*Resource) error // measure them
 }
 ```
 
-`audit.Run` runs scanners concurrently, isolates failures and panics, keeps partial results and reports a status per provider.
+Collectors only read. The engine then evaluates the rules. `audit.Run` runs providers concurrently, isolates failures and panics, keeps partial results and reports a status per provider.
+
+Collectors are tested against fixtures in `internal/audit/testdata`. `go test ./internal/audit ./cmd/torqbit -update` rewrites the expected output; review that diff, because it is what users will see.
 
 ## Development
 
@@ -752,4 +798,4 @@ curl -fsSL https://get.torqbit.com | sh -s -- --help
 
 ## License
 
-Apache License 2.0.
+Apache License 2.0, see [LICENSE](LICENSE). It does not cover an `ee/` directory at the root of the repository, which has its own terms.

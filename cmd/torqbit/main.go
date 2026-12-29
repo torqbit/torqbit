@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,7 +29,10 @@ import (
 	"github.com/torqbit/torqbit/internal/config"
 	"github.com/torqbit/torqbit/internal/gateway"
 	"github.com/torqbit/torqbit/internal/pricing"
+	"github.com/torqbit/torqbit/internal/rules"
+	"github.com/torqbit/torqbit/internal/store"
 	"github.com/torqbit/torqbit/internal/telemetry"
+	builtinrules "github.com/torqbit/torqbit/rules"
 )
 
 // Set via -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
@@ -163,6 +167,7 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	kubeconfig := fs.String("kubeconfig", "", "path to kubeconfig (default in-cluster, then $KUBECONFIG / ~/.kube/config)")
 	minSavings := fs.Float64("min-savings", -1, "hide findings saving less than this many USD/month (default from config)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-provider scan timeout")
+	dataDir := fs.String("data-dir", "", "also store findings in this directory (default $TORQBIT_DATA_DIR or server.data_dir; empty = do not store)")
 	failAbove := fs.Float64("fail-above", 0, "exit with code 3 if total monthly savings exceed this USD amount (for CI)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: torqbit audit [flags]\n\nRead-only scan for idle and over-provisioned resources.\n\nFlags:")
@@ -188,19 +193,35 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if *minSavings >= 0 {
 		cfg.Audit.MinMonthlySavingsUSD = *minSavings
 	}
-	k8sPrice := audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}
+	if *dataDir != "" {
+		cfg.Server.DataDir = *dataDir
+	}
+	engine, err := newEngine(cfg, *demo, log)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	// Open the store first, so a bad directory fails before a long scan.
+	db, err := openStore(ctx, cfg, *demo, engine)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	if db != nil {
+		defer db.Close()
+	}
 
 	var scanners []audit.Scanner
 	explicit := false
 	if *demo {
-		scanners = audit.DemoScanners(k8sPrice)
+		scanners = demoScanners(engine)
 	} else {
 		list := splitList(*providers)
 		if len(list) == 0 {
 			list = cfg.Audit.Providers
 		}
 		explicit = len(list) > 0
-		scanners, err = buildScanners(cfg, list, nil, log)
+		scanners, err = buildScanners(cfg, list, nil, engine, log)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 2
@@ -223,6 +244,12 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		fmt.Fprintf(stderr, "wrote %d patch file(s) to %s\n", len(files), *patchDir)
 	}
+	if db != nil {
+		if err := db.Record(ctx, sum); err != nil {
+			fmt.Fprintln(stderr, "error storing findings:", err)
+			return 1
+		}
+	}
 	if *failAbove > 0 && sum.TotalMonthlySavingsUSD > *failAbove {
 		fmt.Fprintf(stderr, "potential savings $%.2f/month exceed --fail-above $%.2f\n", sum.TotalMonthlySavingsUSD, *failAbove)
 		return exitSavingsAboveThreshold
@@ -230,10 +257,59 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
+// newEngine loads the rules and applies the thresholds from quotas.yaml. The
+// demo dataset ignores those thresholds, so its output does not depend on
+// them; a rules directory applies to both.
+func newEngine(cfg *config.Config, demo bool, log *slog.Logger) (*audit.Engine, error) {
+	var user iofs.FS
+	if d := cfg.Server.RulesDir; d != "" {
+		user = os.DirFS(d)
+	}
+	set, err := rules.Load(builtinrules.FS, user)
+	if err != nil {
+		return nil, err
+	}
+	opts := audit.EngineOptions{Rules: set, ModelPrices: pricing.NewTable(cfg.ModelPricing), Logger: log,
+		K8sPricing: audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}}
+	if demo {
+		opts.ModelPrices = nil
+	} else {
+		opts.LookbackDays = max(cfg.Audit.LookbackDays, 1)
+		if err := audit.ApplyConfig(set, cfg.Audit, log); err != nil {
+			return nil, err
+		}
+	}
+	return audit.NewEngine(opts)
+}
+
+// openStore opens the findings database, or returns nil when no data
+// directory is configured.
+func openStore(ctx context.Context, cfg *config.Config, demo bool, engine *audit.Engine) (*store.Store, error) {
+	if cfg.Server.DataDir == "" {
+		return nil, nil
+	}
+	db, err := store.Open(ctx, cfg.Server.DataDir, demo)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.SyncRules(ctx, engine.Rules()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func demoScanners(engine *audit.Engine) []audit.Scanner {
+	var out []audit.Scanner
+	for _, c := range audit.DemoCollectors() {
+		out = append(out, audit.NewScanner(c, engine))
+	}
+	return out
+}
+
 // buildScanners maps provider names to scanners. An empty list means every
 // provider, each gated by credential auto-detection.
-func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, log *slog.Logger) ([]audit.Scanner, error) {
-	k8sPrice := audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}
+func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, engine *audit.Engine, log *slog.Logger) ([]audit.Scanner, error) {
 	all := len(names) == 0
 	if all {
 		names = []string{"k8s", "aws", "gcp", "azure", "do"}
@@ -242,6 +318,7 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, l
 		}
 	}
 	var out []audit.Scanner
+	add := func(c audit.Collector) { out = append(out, audit.NewScanner(c, engine)) }
 	seen := map[string]bool{}
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
@@ -257,17 +334,17 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, l
 		seen[n] = true
 		switch n {
 		case "k8s":
-			out = append(out, audit.NewK8sScanner(cfg.Audit.Kubernetes, k8sPrice, log))
+			add(audit.NewK8sScanner(cfg.Audit.Kubernetes, log))
 		case "aws":
-			out = append(out, audit.NewAWSScanner(cfg.Audit, log))
+			add(audit.NewAWSScanner(cfg.Audit, log))
 		case "gcp":
-			out = append(out, audit.NewGCPScanner(cfg.Audit, log))
+			add(audit.NewGCPScanner(cfg.Audit, log))
 		case "azure":
-			out = append(out, audit.NewAzureScanner(cfg.Audit, log))
+			add(audit.NewAzureScanner(cfg.Audit, log))
 		case "do":
-			out = append(out, audit.NewDOScanner(cfg.Audit, log))
+			add(audit.NewDOScanner(cfg.Audit, log))
 		case "ai":
-			out = append(out, audit.NewAIScanner(ai, pricing.NewTable(cfg.ModelPricing)))
+			add(audit.NewAICollector(ai))
 		default:
 			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do)", n)
 		}
@@ -287,6 +364,8 @@ type agent struct {
 	metrics *telemetry.Metrics
 	shipper *telemetry.Shipper
 	demo    bool
+	engine  *audit.Engine
+	store   *store.Store // nil without a data directory
 }
 
 func setup(c common) (*agent, error) {
@@ -364,6 +443,7 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	interval := fs.Duration("audit-interval", 0, "time between audits (default from config, 6h)")
 	providers := fs.String("providers", "", "comma-separated providers to audit (default auto-detect)")
 	demo := fs.Bool("demo", false, "audit the built-in demo dataset (for trying dashboards)")
+	dataDir := fs.String("data-dir", "", "store findings in this directory (default $TORQBIT_DATA_DIR or server.data_dir; empty = do not store)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -384,6 +464,18 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 		rt.cfg.Audit.Providers = splitList(*providers)
 	}
 	rt.demo = *demo
+	if *dataDir != "" {
+		rt.cfg.Server.DataDir = *dataDir
+	}
+	if rt.engine, err = newEngine(rt.cfg, rt.demo, rt.log); err != nil {
+		return err
+	}
+	if rt.store, err = openStore(ctx, rt.cfg, rt.demo, rt.engine); err != nil {
+		return err
+	}
+	if rt.store != nil {
+		defer rt.store.Close()
+	}
 	return rt.serve(ctx, true)
 }
 
@@ -459,14 +551,14 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 	var scanners []audit.Scanner
 	explicit := len(rt.cfg.Audit.Providers) > 0
 	if rt.demo {
-		scanners = audit.DemoScanners(audit.K8sPricing{VCPUHourUSD: rt.cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: rt.cfg.Audit.Pricing.GiBRAMHourUSD})
+		scanners = demoScanners(rt.engine)
 	} else {
 		names := rt.cfg.Audit.Providers
 		if explicit {
 			names = append(append([]string{}, names...), "ai")
 		}
 		var err error
-		if scanners, err = buildScanners(rt.cfg, names, aiSource, rt.log); err != nil {
+		if scanners, err = buildScanners(rt.cfg, names, aiSource, rt.engine, rt.log); err != nil {
 			rt.log.Error("audit disabled", "err", err)
 			return
 		}
@@ -484,6 +576,11 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 		rt.metrics.ObserveAudit(sum)
 		if rt.shipper != nil {
 			rt.shipper.ObserveAudit(sum)
+		}
+		if rt.store != nil {
+			if err := rt.store.Record(ctx, sum); err != nil {
+				rt.log.Error("cannot store findings", "err", err)
+			}
 		}
 		latest.set(sum)
 		rt.log.Info("audit complete", "findings", len(sum.Findings), "monthly_savings_usd", sum.TotalMonthlySavingsUSD, "next", interval)

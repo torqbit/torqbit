@@ -1,0 +1,7 @@
+{"items": {"zones/us-central1-a": {"instances": [
+ {"id": "101", "name": "idle", "zone": "https://x/zones/us-central1-a", "machineType": "https://x/machineTypes/n2-standard-16", "creationTimestamp": "{{daysAgo 90}}", "labels": {"team": "data"}},
+ {"id": "102", "name": "busy", "zone": "https://x/zones/us-central1-a", "machineType": "https://x/machineTypes/n2-standard-8", "creationTimestamp": "{{daysAgo 90}}"},
+ {"id": "103", "name": "gke-node", "zone": "https://x/zones/us-central1-a", "machineType": "https://x/machineTypes/n2-standard-8", "creationTimestamp": "{{daysAgo 90}}", "labels": {"goog-gke-node": ""}},
+ {"id": "104", "name": "ignored", "zone": "https://x/zones/us-central1-a", "machineType": "https://x/machineTypes/n2-standard-8", "creationTimestamp": "{{daysAgo 90}}", "labels": {"torqbit-ignore": "true"}},
+ {"id": "105", "name": "short-history", "zone": "https://x/zones/us-central1-a", "machineType": "https://x/machineTypes/n2-standard-8", "creationTimestamp": "{{daysAgo 90}}"}
+]}}}

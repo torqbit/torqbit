@@ -1,0 +1,17 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "api"
+   },
+   "spec": {
+    "maxReplicas": 5,
+    "scaleTargetRef": {
+     "kind": "Deployment",
+     "name": "api"
+    }
+   }
+  }
+ ]
+}

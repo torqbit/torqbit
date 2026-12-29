@@ -1,0 +1,7 @@
+{"instance/cpu/utilization/101": {"avg": 0.03125, "max": 0.93, "points": 168},
+ "instance/cpu/utilization/102": {"avg": 0.5, "max": 0.99, "points": 168},
+ "instance/cpu/utilization/105": {"avg": 0.01, "max": 0.02, "points": 10},
+ "database/cpu/utilization/proj:quiet-pg": {"avg": 0.0625, "max": 0.2, "points": 168},
+ "database/cpu/utilization/proj:unused-mysql": {"avg": 0.015625, "max": 0.03, "points": 168},
+ "postgresql/num_backends/proj:quiet-pg": {"avg": 3, "max": 12, "points": 168},
+ "network/connections/proj:unused-mysql": {"avg": 0, "max": 0, "points": 168}}

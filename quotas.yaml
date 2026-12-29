@@ -190,3 +190,14 @@ telemetry:
   cluster_name: ""
   # Team names are HMAC-hashed before shipping.
   anonymize_teams: true
+
+# ---------------------------------------------------------------------------
+# Findings store and rules
+# ---------------------------------------------------------------------------
+server:
+  # Keep a history of findings in an SQLite database in this directory.
+  # Empty = off. Also: --data-dir or TORQBIT_DATA_DIR.
+  data_dir: ""
+  # YAML files that adjust the built-in audit rules (see the README).
+  # Thresholds set in the audit section above win over these files.
+  rules_dir: ""

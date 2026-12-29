@@ -1,0 +1,87 @@
+[
+ {
+  "id": "azure/disk/rg-app/orphan",
+  "provider": "azure",
+  "category": "orphaned-volume",
+  "severity": "",
+  "account": "00000000-0000-0000-0000-000000000001",
+  "region": "eastus",
+  "resource_type": "ManagedDisk",
+  "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/disks/orphan",
+  "resource_name": "rg-app/orphan",
+  "current": "Premium_LRS 256GiB, unattached",
+  "recommended": "snapshot and delete",
+  "utilization": "unattached, 91d since last change",
+  "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
+  "monthly_cost_usd": 33.792,
+  "monthly_savings_usd": 33.792,
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Create an incremental snapshot, then delete the disk",
+    "command": "az snapshot create --subscription 00000000-0000-0000-0000-000000000001 -g rg-app -n orphan-torqbit-backup --source /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Compute/disks/orphan --incremental true && az disk delete --subscription 00000000-0000-0000-0000-000000000001 -g rg-app -n orphan --yes",
+    "destructive": true
+   }
+  ]
+ },
+ {
+  "id": "azure/vm/rg-app/vm-idle",
+  "provider": "azure",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "00000000-0000-0000-0000-000000000001",
+  "region": "eastus",
+  "resource_type": "VirtualMachine",
+  "resource_id": "vm-idle",
+  "resource_name": "rg-app/vm-idle",
+  "current": "Standard_D8s_v5",
+  "recommended": "Standard_D4s_v5",
+  "utilization": "cpu avg 2.0% / p95 hour 2.0% / busiest hour 2.0% (7d)",
+  "reason": "Average CPU over 7 days is 2.0% and the 95th-percentile hour is 2.0%; after resizing, that hour stays under 60%. Short spikes (busiest sample 99%) are ignored.",
+  "monthly_cost_usd": 280.32,
+  "monthly_savings_usd": 140.16,
+  "metrics": {
+   "cpu_avg_pct": 2,
+   "cpu_max_hourly_pct": 2,
+   "cpu_max_pct": 99,
+   "cpu_p95_hourly_pct": 2
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize vm-idle from Standard_D8s_v5 to Standard_D4s_v5 (the VM restarts; deallocate first if the size is unavailable on its host)",
+    "command": "az vm resize --subscription 00000000-0000-0000-0000-000000000001 -g rg-app -n vm-idle --size Standard_D4s_v5"
+   }
+  ]
+ },
+ {
+  "id": "azure/vm/rg-app/vm-legacy",
+  "provider": "azure",
+  "category": "vm-downsize",
+  "severity": "",
+  "account": "00000000-0000-0000-0000-000000000001",
+  "region": "eastus",
+  "resource_type": "VirtualMachine",
+  "resource_id": "vm-legacy",
+  "resource_name": "rg-app/vm-legacy",
+  "current": "Standard_DS12_v2",
+  "recommended": "Standard_DS11_v2",
+  "utilization": "cpu avg 2.0% / p95 hour 2.0% / busiest hour 2.0% (7d)",
+  "reason": "Average CPU over 7 days is 2.0% and the 95th-percentile hour is 2.0%; after resizing, that hour stays under 60%. Short spikes (busiest sample 99%) are ignored.",
+  "monthly_cost_usd": 216.07999999999998,
+  "monthly_savings_usd": 108.03999999999999,
+  "metrics": {
+   "cpu_avg_pct": 2,
+   "cpu_max_hourly_pct": 2,
+   "cpu_max_pct": 99,
+   "cpu_p95_hourly_pct": 2
+  },
+  "actions": [
+   {
+    "kind": "cli",
+    "description": "Resize vm-legacy from Standard_DS12_v2 to Standard_DS11_v2 (the VM restarts; deallocate first if the size is unavailable on its host)",
+    "command": "az vm resize --subscription 00000000-0000-0000-0000-000000000001 -g rg-app -n vm-legacy --size Standard_DS11_v2"
+   }
+  ]
+ }
+]

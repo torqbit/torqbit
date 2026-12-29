@@ -1,0 +1,25 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "api-rs",
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "api",
+      "apiVersion": "apps/v1",
+      "uid": "u",
+      "controller": true
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "shop",
+    "name": "new-rs"
+   }
+  }
+ ]
+}

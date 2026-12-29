@@ -40,15 +40,14 @@ func DownsizeDODatabase(size string) (string, bool) {
 	return best, best != ""
 }
 
-// DOScanner finds idle Droplets, idle managed databases and unattached
+// DOScanner collects Droplets, managed databases and unattached
 // volumes. A read-only API token is sufficient.
 type DOScanner struct {
-	token     string
-	lookback  int
-	vmIdlePct float64
-	dbIdlePct float64
-	log       *slog.Logger
-	http      *http.Client
+	token    string
+	lookback int
+	log      *slog.Logger
+	http     *http.Client
+	client   *godo.Client
 
 	mu      sync.Mutex
 	dbPeaks map[string]dbPeak // rolling peaks across scans (serve mode)
@@ -65,18 +64,19 @@ func NewDOScanner(a config.AuditConfig, log *slog.Logger) *DOScanner {
 	if log == nil {
 		log = slog.Default()
 	}
+	c := godo.NewFromToken(a.DigitalOcean.Token)
+	c.UserAgent = "torqbit-auditor " + c.UserAgent
 	return &DOScanner{
-		token: a.DigitalOcean.Token, lookback: max(a.LookbackDays, 1),
-		vmIdlePct: a.VMIdleCPUPercent, dbIdlePct: a.DBIdleCPUPercent, log: log,
+		token: a.DigitalOcean.Token, lookback: max(a.LookbackDays, 1), log: log, client: c,
 		http:    &http.Client{Timeout: 10 * time.Second},
 		dbPeaks: map[string]dbPeak{},
 	}
 }
 
-// Name implements Scanner.
+// Name implements Collector.
 func (s *DOScanner) Name() Provider { return ProviderDO }
 
-// Detect implements Scanner.
+// Detect implements Collector.
 func (s *DOScanner) Detect() (bool, string) {
 	if s.token == "" {
 		return false, "DIGITALOCEAN_TOKEN not set"
@@ -84,43 +84,80 @@ func (s *DOScanner) Detect() (bool, string) {
 	return true, "DIGITALOCEAN_TOKEN"
 }
 
-// Scan implements Scanner.
-func (s *DOScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
+// Discover implements Collector.
+func (s *DOScanner) Discover(ctx context.Context) (*Inventory, error) {
 	if s.token == "" {
 		return nil, ErrNotConfigured
 	}
-	c := godo.NewFromToken(s.token)
-	c.UserAgent = "torqbit-auditor " + c.UserAgent
-	account := "digitalocean"
+	c := s.client
+	account, known := "digitalocean", false
 	if a, _, err := c.Account.Get(ctx); err == nil && a.Team != nil && a.Team.Name != "" {
-		account = a.Team.Name
+		account, known = a.Team.Name, true
 	} else if err != nil {
 		var er *godo.ErrorResponse
 		if errors.As(err, &er) && er.Response != nil && er.Response.StatusCode == http.StatusUnauthorized {
 			return nil, fmt.Errorf("%w: token rejected", ErrNotConfigured)
 		}
 	}
-	var out []WasteFinding
+	inv := &Inventory{}
 	var errs []error
-	if f, err := s.scanDroplets(ctx, c, account); err != nil {
-		errs = append(errs, fmt.Errorf("droplets: %w", err))
-	} else {
-		out = append(out, f...)
+	for _, part := range []struct {
+		name string
+		kind Kind
+		list func(context.Context, *godo.Client, string) ([]*Resource, error)
+	}{{"droplets", KindVM, s.listDroplets}, {"databases", KindDatabase, s.listDatabases}, {"volumes", KindVolume, s.listVolumes}} {
+		rs, err := part.list(ctx, c, account)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", part.name, err))
+			continue
+		}
+		inv.Resources = append(inv.Resources, rs...)
+		if known {
+			inv.Scopes = append(inv.Scopes, Scope{Account: account, Kind: part.kind})
+		}
 	}
-	if f, err := s.scanDatabases(ctx, c, account); err != nil {
-		errs = append(errs, fmt.Errorf("databases: %w", err))
-	} else {
-		out = append(out, f...)
-	}
-	if f, err := s.scanVolumes(ctx, c, account); err != nil {
-		errs = append(errs, fmt.Errorf("volumes: %w", err))
-	} else {
-		out = append(out, f...)
-	}
-	return out, errors.Join(errs...)
+	return inv, errors.Join(errs...)
 }
 
-func (s *DOScanner) scanDroplets(ctx context.Context, c *godo.Client, account string) ([]WasteFinding, error) {
+// Metrics implements Collector. Unreadable metrics are logged, not fatal:
+// they need the metrics agent (Droplets) or network access (databases).
+func (s *DOScanner) Metrics(ctx context.Context, rs []*Resource) error {
+	var dbs []*Resource
+	for _, r := range rs {
+		switch r.Kind {
+		case KindVM:
+			s.measureDroplet(ctx, r)
+		case KindDatabase:
+			dbs = append(dbs, r)
+		}
+	}
+	if len(dbs) == 0 {
+		return nil
+	}
+	creds, _, err := s.client.Databases.GetMetricsCredentials(ctx)
+	if err != nil {
+		s.log.Debug("database metrics credentials unavailable; skipping database utilization", "err", err)
+		return nil
+	}
+	for _, r := range dbs {
+		ep, _ := r.probe.(*godo.ServiceAddress)
+		cpu, conns, err := s.scrapeDBMetrics(ctx, ep, creds)
+		if err != nil {
+			s.log.Debug("database metrics scrape failed", "db", r.Name, "err", err)
+			continue
+		}
+		p := s.recordDBPeak(r.ID, cpu, conns)
+		r.DB.Window = "point-in-time sample"
+		if p.samples > 1 {
+			r.DB.Window = fmt.Sprintf("peak over %d samples / %s", p.samples, p.last.Sub(p.first).Round(time.Minute))
+		}
+		r.setUsage(0, p.cpuMax, p.connMax, true)
+		delete(r.Metrics, "cpu_avg_pct") // only samples are available
+	}
+	return nil
+}
+
+func (s *DOScanner) listDroplets(ctx context.Context, c *godo.Client, account string) ([]*Resource, error) {
 	var droplets []godo.Droplet
 	opt := &godo.ListOptions{PerPage: 200}
 	for {
@@ -145,9 +182,8 @@ func (s *DOScanner) scanDroplets(ctx context.Context, c *godo.Client, account st
 	if err != nil {
 		return nil, err
 	}
-	end := time.Now()
-	start := end.AddDate(0, 0, -s.lookback)
-	var out []WasteFinding
+	start := time.Now().AddDate(0, 0, -s.lookback)
+	var out []*Resource
 	for _, d := range droplets {
 		if d.Status != "active" || d.Size == nil || hasTag(d.Tags, "torqbit-ignore") || hasTag(d.Tags, "k8s") {
 			continue // DOKS nodes are covered by the Kubernetes scanner
@@ -155,39 +191,48 @@ func (s *DOScanner) scanDroplets(ctx context.Context, c *godo.Client, account st
 		if t, err := time.Parse(time.RFC3339, d.Created); err == nil && t.After(start) {
 			continue
 		}
-		m, _, err := c.Monitoring.GetDropletCPU(ctx, &godo.DropletMetricsRequest{HostID: strconv.Itoa(d.ID), Start: start, End: end})
-		if err != nil {
-			s.log.Debug("droplet cpu metrics unavailable (is the metrics agent installed?)", "droplet", d.Name, "err", err)
-			continue
+		region := ""
+		if d.Region != nil {
+			region = d.Region.Slug
 		}
-		cpu, ok := dropletCPU(m)
-		switch {
-		case !ok || cpu.Hours < s.lookback*24/2:
-			s.log.Debug("droplet skipped", "droplet", d.Name, "size", d.Size.Slug, "reason", "not enough CPU history", "hourly_points", cpu.Hours)
-			continue
-		case cpu.Avg >= s.vmIdlePct || vmSteps(cpu) == 0:
-			reason := skipPeakCPU
-			if cpu.Avg >= s.vmIdlePct {
-				reason = "average CPU at or above vm_idle_cpu_percent"
-			}
-			s.log.Debug("droplet skipped", "droplet", d.Name, "size", d.Size.Slug, "reason", reason,
-				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
-			continue
-		}
-		rec, inPlace, ok := downsizeDroplet(*d.Size, d.Disk, sizes)
-		if !ok {
-			continue
-		}
-		cmd := doResizeCmd(d.ID, rec.Slug)
-		f := vmFinding(ProviderDO, strconv.Itoa(d.ID), d.Name, account, d.Region.Slug, d.Size.Slug, rec.Slug,
-			d.Size.PriceMonthly/HoursPerMonth, rec.PriceMonthly/HoursPerMonth, cpu, s.lookback, cmd)
-		if !inPlace {
-			f.Reason += " The disk cannot shrink in place: snapshot and recreate on the smaller plan."
-			f.Actions = []DownsizeAction{{Kind: ActionConfig, Description: fmt.Sprintf("Snapshot droplet %d and create a new %s droplet from the snapshot", d.ID, rec.Slug)}}
-		}
-		out = append(out, f)
+		r := doVM(account, region, d.ID, d.Name, *d.Size, d.Disk, sizes).setTags(doTags(d.Tags))
+		r.NoData = true
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+func doVM(account, region string, id int, name string, size godo.Size, diskGB int, sizes []godo.Size) *Resource {
+	return &Resource{Kind: KindVM, Provider: ProviderDO, Account: account, Region: region, Type: "VirtualMachine", ID: strconv.Itoa(id), Name: name,
+		findingID: fmt.Sprintf("do/vm/%d", id), VM: &VMSpec{Size: size.Slug, DOSize: size, DODiskGB: diskGB, DOSizes: sizes}}
+}
+
+// doTags turns DigitalOcean's flat tags into a map; "team:web" is a pair.
+func doTags(tags []string) map[string]string {
+	out := map[string]string{}
+	for _, t := range tags {
+		k, v, _ := strings.Cut(t, ":")
+		out[k] = v
+	}
+	return out
+}
+
+func (s *DOScanner) measureDroplet(ctx context.Context, r *Resource) {
+	end := time.Now()
+	m, _, err := s.client.Monitoring.GetDropletCPU(ctx, &godo.DropletMetricsRequest{HostID: r.ID, Start: end.AddDate(0, 0, -s.lookback), End: end})
+	if err != nil {
+		r.Skip = "cpu metrics unavailable (is the metrics agent installed?)"
+		r.logAttrs = append(r.logAttrs, "err", err)
+		return
+	}
+	cpu, ok := dropletCPU(m)
+	if !ok || cpu.Hours < s.lookback*24/2 {
+		r.Skip = skipHistory
+		r.logAttrs = append(r.logAttrs, "hourly_points", cpu.Hours)
+		return
+	}
+	r.setCPU(cpu)
+	r.NoData = false
 }
 
 func (s *DOScanner) listSizes(ctx context.Context, c *godo.Client) ([]godo.Size, error) {
@@ -320,7 +365,7 @@ func dropletCPU(m *godo.MetricsResponse) (VMCPU, bool) {
 	return hourlyCPU(hourly, maxSample), true
 }
 
-func (s *DOScanner) scanDatabases(ctx context.Context, c *godo.Client, account string) ([]WasteFinding, error) {
+func (s *DOScanner) listDatabases(ctx context.Context, c *godo.Client, account string) ([]*Resource, error) {
 	var dbs []godo.Database
 	opt := &godo.ListOptions{PerPage: 200}
 	for {
@@ -338,65 +383,21 @@ func (s *DOScanner) scanDatabases(ctx context.Context, c *godo.Client, account s
 		}
 		opt.Page = p + 1
 	}
-	if len(dbs) == 0 {
-		return nil, nil
-	}
-	creds, _, err := c.Databases.GetMetricsCredentials(ctx)
-	if err != nil {
-		s.log.Debug("database metrics credentials unavailable; skipping database utilization", "err", err)
-		return nil, nil
-	}
-	var out []WasteFinding
+	var out []*Resource
 	for _, d := range dbs {
 		if d.Status != "online" || len(d.MetricsEndpoints) == 0 {
 			continue
 		}
-		cpu, conns, err := s.scrapeDBMetrics(ctx, d.MetricsEndpoints[0], creds)
-		if err != nil {
-			s.log.Debug("database metrics scrape failed", "db", d.Name, "err", err)
-			continue
-		}
-		p := s.recordDBPeak(d.ID, cpu, conns)
-		monthly, ok := doDBMonthly[d.SizeSlug]
-		if !ok {
-			continue
-		}
-		cost := monthly * float64(max(d.NumNodes, 1))
-		if p.cpuMax >= s.dbIdlePct {
-			continue
-		}
-		rec, ok := DownsizeDODatabase(d.SizeSlug)
-		if !ok {
-			continue
-		}
-		window := "point-in-time sample"
-		if p.samples > 1 {
-			window = fmt.Sprintf("peak over %d samples / %s", p.samples, p.last.Sub(p.first).Round(time.Minute))
-		}
-		out = append(out, WasteFinding{
-			ID:                "do/db/" + d.ID,
-			Provider:          ProviderDO,
-			Category:          CategoryDatabaseIdle,
-			Account:           account,
-			Region:            d.RegionSlug,
-			ResourceType:      "ManagedDatabase",
-			ResourceID:        d.ID,
-			ResourceName:      fmt.Sprintf("%s (%s)", d.Name, d.EngineSlug),
-			Current:           fmt.Sprintf("%s x%d", d.SizeSlug, max(d.NumNodes, 1)),
-			Recommended:       fmt.Sprintf("%s x%d", rec, max(d.NumNodes, 1)),
-			Utilization:       fmt.Sprintf("cpu max %.1f%%, conns max %.0f (%s)", p.cpuMax, p.connMax, window),
-			Reason:            fmt.Sprintf("CPU stays below %.0f%%. Confirm with the Insights graph before resizing; resizes are online but cannot shrink disk.", s.dbIdlePct),
-			MonthlyCostUSD:    cost,
-			MonthlySavingsUSD: cost - doDBMonthly[rec]*float64(max(d.NumNodes, 1)),
-			Metrics:           map[string]float64{"cpu_max_pct": p.cpuMax, "connections_max": p.connMax},
-			Actions: []DownsizeAction{{
-				Kind:        ActionCLI,
-				Description: "Resize the cluster to the smaller plan",
-				Command:     fmt.Sprintf("doctl databases resize %s --size %s --num-nodes %d --wait", d.ID, rec, max(d.NumNodes, 1)),
-			}},
-		})
+		r := doDatabase(account, d.RegionSlug, d.ID, d.Name, d.EngineSlug, d.SizeSlug, max(d.NumNodes, 1)).setTags(doTags(d.Tags))
+		r.probe, r.NoData = d.MetricsEndpoints[0], true
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+func doDatabase(account, region, id, name, engine, size string, nodes int) *Resource {
+	return &Resource{Kind: KindDatabase, Provider: ProviderDO, Account: account, Region: region, Type: "ManagedDatabase", ID: id, Name: name,
+		findingID: "do/db/" + id, displayName: fmt.Sprintf("%s (%s)", name, engine), DB: &DBSpec{Class: size, Nodes: nodes}}
 }
 
 func (s *DOScanner) recordDBPeak(id string, cpu, conns float64) dbPeak {
@@ -476,8 +477,8 @@ func ParseDBMetrics(sc *bufio.Scanner) (cpu, conns float64, err error) {
 	return 100 - idle, conns, nil
 }
 
-func (s *DOScanner) scanVolumes(ctx context.Context, c *godo.Client, account string) ([]WasteFinding, error) {
-	var out []WasteFinding
+func (s *DOScanner) listVolumes(ctx context.Context, c *godo.Client, account string) ([]*Resource, error) {
+	var out []*Resource
 	params := &godo.ListVolumeParams{ListOptions: &godo.ListOptions{PerPage: 200}}
 	for {
 		vols, resp, err := c.Storage.ListVolumes(ctx, params)
@@ -492,7 +493,7 @@ func (s *DOScanner) scanVolumes(ctx context.Context, c *godo.Client, account str
 			if v.Region != nil {
 				region = v.Region.Slug
 			}
-			out = append(out, doVolumeFinding(account, region, v.ID, v.Name, v.SizeGigaBytes, int(time.Since(v.CreatedAt).Hours()/24)))
+			out = append(out, doVolume(account, region, v.ID, v.Name, v.SizeGigaBytes, int(time.Since(v.CreatedAt).Hours()/24)).setTags(doTags(v.Tags)))
 		}
 		if resp.Links == nil || resp.Links.IsLastPage() {
 			return out, nil
@@ -505,30 +506,10 @@ func (s *DOScanner) scanVolumes(ctx context.Context, c *godo.Client, account str
 	}
 }
 
-func doVolumeFinding(account, region, id, name string, sizeGB int64, ageDays int) WasteFinding {
-	cost := float64(sizeGB) * doVolumeGBMonth
-	return WasteFinding{
-		ID:                "do/volume/" + id,
-		Provider:          ProviderDO,
-		Category:          CategoryOrphanedVolume,
-		Account:           account,
-		Region:            region,
-		ResourceType:      "Volume",
-		ResourceID:        id,
-		ResourceName:      name,
-		Current:           fmt.Sprintf("%dGB, unattached", sizeGB),
-		Recommended:       "snapshot and delete",
-		Utilization:       fmt.Sprintf("unattached, %dd old", ageDays),
-		Reason:            "Volume is not attached to any Droplet.",
-		MonthlyCostUSD:    cost,
-		MonthlySavingsUSD: cost,
-		Actions: []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Snapshot the volume, then delete it",
-			Command:     fmt.Sprintf("doctl compute volume snapshot %s --snapshot-name %s-torqbit-backup && doctl compute volume delete %s --force", id, shellQuote(name), id),
-			Destructive: true,
-		}},
-	}
+func doVolume(account, region, id, name string, sizeGB int64, ageDays int) *Resource {
+	return &Resource{Kind: KindVolume, Provider: ProviderDO, Account: account, Region: region, Type: "Volume", ID: id, Name: name,
+		MonthlyCostUSD: float64(sizeGB) * doVolumeGBMonth, findingID: "do/volume/" + id,
+		Volume: &VolumeSpec{Size: fmt.Sprintf("%dGB", sizeGB), Idle: fmt.Sprintf("unattached, %dd old", ageDays)}}
 }
 
 func hasTag(tags []string, t string) bool {

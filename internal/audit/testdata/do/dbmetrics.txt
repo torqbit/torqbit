@@ -1,0 +1,3 @@
+# HELP cpu_usage_idle x
+cpu_usage_idle{cpu="cpu-total",host="a"} 96
+postgresql_numbackends{db="a"} 9

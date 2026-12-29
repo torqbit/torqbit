@@ -1,0 +1,17 @@
+id: AI-02
+area: ai
+severity: auto
+title: Premium model for short answers
+description: >-
+  A team sends work with short outputs, such as classification, extraction or
+  routing, to a premium model. A cheaper sibling model usually does as well.
+evaluator: ai-model-oversized
+trigger:
+  text: At least {{.min_requests}} requests this month with {{.max_avg_completion_tokens}} or fewer completion tokens on average, on a model with a cheaper sibling.
+  params:
+    min_requests: 50
+    max_avg_completion_tokens: 350
+savings: The same tokens priced at the cheaper model, projected from month-to-date to a full month.
+fixes:
+  downgrade:
+    action: "In quotas.yaml set `fallback_deployment: {{.recommended}}` for team {{.team}} model {{.model}}, or migrate the caller to {{.recommended}}"

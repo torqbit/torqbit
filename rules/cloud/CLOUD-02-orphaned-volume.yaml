@@ -1,0 +1,32 @@
+id: CLOUD-02
+area: cloud
+severity: auto
+title: Orphaned storage volume
+description: >-
+  A disk is billed every month but no machine uses it. A snapshot keeps the
+  data for a fraction of the price.
+evaluator: volume-orphaned
+trigger:
+  text: The volume is not attached to any machine.
+savings: Full monthly list price of the volume. Snapshot storage is not subtracted.
+fixes:
+  aws:
+    action: Snapshot the volume, wait for it to complete, then delete the volume
+    destructive: true
+    command: |-
+      SNAP=$(aws ec2 create-snapshot --region {{.region}} --volume-id {{.id}} --description "torqbit backup of {{.id}}" --query SnapshotId --output text) && aws ec2 wait snapshot-completed --region {{.region}} --snapshot-ids "$SNAP" && aws ec2 delete-volume --region {{.region}} --volume-id {{.id}}
+  gcp:
+    action: Snapshot the disk, then delete it
+    destructive: true
+    command: |-
+      gcloud compute snapshots create {{quote .name}}-torqbit-backup --project {{.account}} --source-disk {{quote .name}} --source-disk-zone {{.region}} && gcloud compute disks delete {{quote .name}} --project {{.account}} --zone {{.region}} --quiet
+  azure:
+    action: Create an incremental snapshot, then delete the disk
+    destructive: true
+    command: |-
+      az snapshot create --subscription {{.account}} -g {{quote .group}} -n {{quote (print .name "-torqbit-backup")}} --source {{quote .id}} --incremental true && az disk delete --subscription {{.account}} -g {{quote .group}} -n {{quote .name}} --yes
+  do:
+    action: Snapshot the volume, then delete it
+    destructive: true
+    command: |-
+      doctl compute volume snapshot {{.id}} --snapshot-name {{quote .name}}-torqbit-backup && doctl compute volume delete {{.id}} --force

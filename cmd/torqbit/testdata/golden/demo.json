@@ -1,0 +1,1088 @@
+{
+  "generated_at": "TIME",
+  "demo": true,
+  "providers": [
+    {
+      "provider": "k8s",
+      "status": "ok",
+      "findings": 9,
+      "duration_ns": 0
+    },
+    {
+      "provider": "aws",
+      "status": "ok",
+      "findings": 8,
+      "duration_ns": 0
+    },
+    {
+      "provider": "gcp",
+      "status": "ok",
+      "findings": 4,
+      "duration_ns": 0
+    },
+    {
+      "provider": "azure",
+      "status": "ok",
+      "findings": 7,
+      "duration_ns": 0
+    },
+    {
+      "provider": "do",
+      "status": "ok",
+      "findings": 3,
+      "duration_ns": 0
+    },
+    {
+      "provider": "ai",
+      "status": "ok",
+      "findings": 2,
+      "duration_ns": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "ai/support-triage/gpt-4o",
+      "provider": "ai",
+      "category": "ai-model-downgrade",
+      "severity": "high",
+      "resource_type": "LLMModel",
+      "resource_id": "gpt-4o",
+      "resource_name": "team support-triage -\u003e gpt-4o",
+      "current": "gpt-4o",
+      "recommended": "gpt-4o-mini",
+      "utilization": "412000 req, avg 60 completion tok",
+      "reason": "Average completion is 60 tokens; short outputs (classification, extraction, routing) rarely need gpt-4o. Run an eval, then route via fallback_deployment or switch the model.",
+      "monthly_cost_usd": 3572.44,
+      "monthly_savings_usd": 3358.09,
+      "metrics": {
+        "completion_tokens": 24700000,
+        "projection_factor": 3.0416666666666665,
+        "prompt_tokens": 371000000,
+        "requests": 412000
+      },
+      "actions": [
+        {
+          "kind": "config",
+          "description": "In quotas.yaml set `fallback_deployment: gpt-4o-mini` for team support-triage model gpt-4o, or migrate the caller to gpt-4o-mini"
+        }
+      ]
+    },
+    {
+      "id": "azure/sql/rg-crm/sql-crm-prod/crm-archive",
+      "provider": "azure",
+      "category": "database-downsize",
+      "severity": "high",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "SQLDatabase",
+      "resource_id": "sql-crm-prod/crm-archive",
+      "resource_name": "rg-crm/sql-crm-prod/crm-archive (Azure SQL)",
+      "current": "GeneralPurpose 8 vCores",
+      "recommended": "serverless, auto-pause 1h",
+      "utilization": "cpu avg 0.4%, new conns 0 (7d)",
+      "reason": "No successful connections in 7 days. Serverless pauses after an hour idle and then bills only storage; it resumes on the next connection.",
+      "monthly_cost_usd": 1472.85,
+      "monthly_savings_usd": 1472.85,
+      "metrics": {
+        "connections_max": 0,
+        "cpu_avg_pct": 0.4,
+        "cpu_max_pct": 1.2
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Switch to the serverless compute model with auto-pause",
+          "command": "az sql db update --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-crm -s sql-crm-prod -n crm-archive --edition GeneralPurpose --compute-model Serverless --family Gen5 --capacity 8 --auto-pause-delay 60"
+        }
+      ]
+    },
+    {
+      "id": "aws/rds/orders-replica-analytics",
+      "provider": "aws",
+      "category": "database-downsize",
+      "severity": "high",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "RDSInstance",
+      "resource_id": "orders-replica-analytics",
+      "resource_name": "orders-replica-analytics (postgres)",
+      "current": "db.r5.2xlarge multi-az",
+      "recommended": "db.r5.xlarge",
+      "utilization": "cpu avg 4.1%, max conns 34 (7d)",
+      "reason": "Average CPU 4.1% is below 10% over 7 days.",
+      "monthly_cost_usd": 1460,
+      "monthly_savings_usd": 730,
+      "metrics": {
+        "connections_max": 34,
+        "cpu_avg_pct": 4.1,
+        "cpu_max_pct": 17.8
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Change instance class to db.r5.xlarge in the next maintenance window",
+          "command": "aws rds modify-db-instance --region us-east-1 --db-instance-identifier orders-replica-analytics --db-instance-class db.r5.xlarge --no-apply-immediately"
+        }
+      ]
+    },
+    {
+      "id": "azure/postgres-flexible/rg-orders/pg-orders-reporting",
+      "provider": "azure",
+      "category": "database-downsize",
+      "severity": "high",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "PostgreSQLFlexibleServer",
+      "resource_id": "pg-orders-reporting",
+      "resource_name": "rg-orders/pg-orders-reporting (PostgreSQL 16)",
+      "current": "Standard_D8ds_v5 HA",
+      "recommended": "Standard_D4ds_v5 HA",
+      "utilization": "cpu avg 3.8%, max conns 22 (7d)",
+      "reason": "Average CPU 3.8% is below 10% over 7 days. Scaling compute causes a brief reconnect.",
+      "monthly_cost_usd": 1039.52,
+      "monthly_savings_usd": 519.76,
+      "metrics": {
+        "connections_max": 22,
+        "cpu_avg_pct": 3.8,
+        "cpu_max_pct": 19.5
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Scale compute down one step",
+          "command": "az postgres flexible-server update --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-orders -n pg-orders-reporting --sku-name Standard_D4ds_v5 --tier GeneralPurpose"
+        }
+      ]
+    },
+    {
+      "id": "k8s/data/deployment/etl-worker/worker",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "Deployment",
+      "resource_id": "etl-worker",
+      "resource_name": "deployment/etl-worker [worker]",
+      "namespace": "data",
+      "current": "cpu 2, mem 8Gi",
+      "recommended": "cpu 190m, mem 1516Mi",
+      "utilization": "cpu 8% / mem 15% peak",
+      "reason": "Peak usage across 8 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 567.17,
+      "monthly_savings_usd": 495.46,
+      "metrics": {
+        "peak_cpu_milli": 150,
+        "peak_memory_mib": 1210,
+        "replicas": 8,
+        "request_cpu_milli": 2000,
+        "request_mem_mib": 8192
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower worker requests on deployment/etl-worker",
+          "command": "kubectl -n data set resources deployment/etl-worker -c worker --requests=cpu=190m,memory=1516Mi",
+          "patch": {
+            "namespace": "data",
+            "kind": "Deployment",
+            "name": "etl-worker",
+            "container": "worker",
+            "current_requests": {
+              "cpu_millicores": 2000,
+              "memory_mib": 8192
+            },
+            "recommended_requests": {
+              "cpu_millicores": 190,
+              "memory_mib": 1516
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "gcp/cloudsql/metrics-pg",
+      "provider": "gcp",
+      "category": "database-downsize",
+      "severity": "medium",
+      "account": "acme-analytics-prod",
+      "region": "us-central1",
+      "resource_type": "CloudSQLInstance",
+      "resource_id": "metrics-pg",
+      "resource_name": "metrics-pg (POSTGRES_15)",
+      "current": "db-custom-8-30720 HA",
+      "recommended": "db-custom-4-15360",
+      "utilization": "cpu avg 5.2%, max conns 12 (7d)",
+      "reason": "Average CPU 5.2% is below 10% over 7 days. Tier changes restart the instance.",
+      "monthly_cost_usd": 788.98,
+      "monthly_savings_usd": 394.49,
+      "metrics": {
+        "connections_max": 12,
+        "cpu_avg_pct": 5.2,
+        "cpu_max_pct": 21
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Change the machine tier (causes a short restart)",
+          "command": "gcloud sql instances patch metrics-pg --project acme-analytics-prod --tier=db-custom-4-15360"
+        }
+      ]
+    },
+    {
+      "id": "aws/vm/i-0f1e2d3c4b5a69788",
+      "provider": "aws",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "VirtualMachine",
+      "resource_id": "i-0f1e2d3c4b5a69788",
+      "resource_name": "legacy-jenkins",
+      "current": "c5.4xlarge",
+      "recommended": "c5.xlarge",
+      "utilization": "cpu avg 1.3% / p95 hour 4.6% / busiest hour 8.9% (7d)",
+      "reason": "Average CPU over 7 days is 1.3% and the 95th-percentile hour is 4.6%; after resizing, that hour stays under 60%. Short spikes (busiest sample 97%) are ignored.",
+      "monthly_cost_usd": 496.4,
+      "monthly_savings_usd": 372.3,
+      "metrics": {
+        "cpu_avg_pct": 1.3,
+        "cpu_max_hourly_pct": 8.9,
+        "cpu_max_pct": 97,
+        "cpu_p95_hourly_pct": 4.6
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize i-0f1e2d3c4b5a69788 from c5.4xlarge to c5.xlarge (requires a stop/start)",
+          "command": "aws ec2 stop-instances --region us-east-1 --instance-ids i-0f1e2d3c4b5a69788 \u0026\u0026 aws ec2 wait instance-stopped --region us-east-1 --instance-ids i-0f1e2d3c4b5a69788 \u0026\u0026 aws ec2 modify-instance-attribute --region us-east-1 --instance-id i-0f1e2d3c4b5a69788 --instance-type '{\"Value\": \"c5.xlarge\"}' \u0026\u0026 aws ec2 start-instances --region us-east-1 --instance-ids i-0f1e2d3c4b5a69788"
+        }
+      ]
+    },
+    {
+      "id": "ai/search/gpt-4.1",
+      "provider": "ai",
+      "category": "ai-model-downgrade",
+      "severity": "medium",
+      "resource_type": "LLMModel",
+      "resource_id": "gpt-4.1",
+      "resource_name": "team search -\u003e gpt-4.1",
+      "current": "gpt-4.1",
+      "recommended": "gpt-4.1-mini",
+      "utilization": "96000 req, avg 55 completion tok",
+      "reason": "Average completion is 55 tokens; short outputs (classification, extraction, routing) rarely need gpt-4.1. Run an eval, then route via fallback_deployment or switch the model.",
+      "monthly_cost_usd": 450.17,
+      "monthly_savings_usd": 360.13,
+      "metrics": {
+        "completion_tokens": 5300000,
+        "projection_factor": 3.0416666666666665,
+        "prompt_tokens": 52800000,
+        "requests": 96000
+      },
+      "actions": [
+        {
+          "kind": "config",
+          "description": "In quotas.yaml set `fallback_deployment: gpt-4.1-mini` for team search model gpt-4.1, or migrate the caller to gpt-4.1-mini"
+        }
+      ]
+    },
+    {
+      "id": "k8s/payments/statefulset/ledger/postgres",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "StatefulSet",
+      "resource_id": "ledger",
+      "resource_name": "statefulset/ledger [postgres]",
+      "namespace": "payments",
+      "current": "cpu 4, mem 16Gi",
+      "recommended": "cpu 775m, mem 6500Mi",
+      "utilization": "cpu 16% / mem 32% peak",
+      "reason": "Peak usage across 3 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 425.38,
+      "monthly_savings_usd": 312.82,
+      "metrics": {
+        "peak_cpu_milli": 620,
+        "peak_memory_mib": 5200,
+        "replicas": 3,
+        "request_cpu_milli": 4000,
+        "request_mem_mib": 16384
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower postgres requests on statefulset/ledger",
+          "command": "kubectl -n payments set resources statefulset/ledger -c postgres --requests=cpu=775m,memory=6500Mi",
+          "patch": {
+            "namespace": "payments",
+            "kind": "StatefulSet",
+            "name": "ledger",
+            "container": "postgres",
+            "current_requests": {
+              "cpu_millicores": 4000,
+              "memory_mib": 16384
+            },
+            "recommended_requests": {
+              "cpu_millicores": 775,
+              "memory_mib": 6500
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "aws/ebs/vol-0a9b8c7d6e5f4a3b2",
+      "provider": "aws",
+      "category": "orphaned-volume",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "EBSVolume",
+      "resource_id": "vol-0a9b8c7d6e5f4a3b2",
+      "resource_name": "pg-migration-scratch",
+      "current": "io1 200GiB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 61d old",
+      "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
+      "monthly_cost_usd": 285,
+      "monthly_savings_usd": 285,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the volume, wait for it to complete, then delete the volume",
+          "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-0a9b8c7d6e5f4a3b2 --description \"torqbit backup of vol-0a9b8c7d6e5f4a3b2\" --query SnapshotId --output text) \u0026\u0026 aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" \u0026\u0026 aws ec2 delete-volume --region us-east-1 --volume-id vol-0a9b8c7d6e5f4a3b2",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "gcp/vm/airflow-scheduler-1",
+      "provider": "gcp",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "acme-analytics-prod",
+      "region": "us-central1-a",
+      "resource_type": "VirtualMachine",
+      "resource_id": "airflow-scheduler-1",
+      "resource_name": "airflow-scheduler-1",
+      "current": "n2-standard-16",
+      "recommended": "n2-standard-8",
+      "utilization": "cpu avg 3.1% / p95 hour 14.2% / busiest hour 21.7% (7d)",
+      "reason": "Average CPU over 7 days is 3.1% and the 95th-percentile hour is 14.2%; after resizing, that hour stays under 60%. Short spikes (busiest sample 93%) are ignored.",
+      "monthly_cost_usd": 567.17,
+      "monthly_savings_usd": 283.58,
+      "metrics": {
+        "cpu_avg_pct": 3.1,
+        "cpu_max_hourly_pct": 21.7,
+        "cpu_max_pct": 93,
+        "cpu_p95_hourly_pct": 14.2
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize airflow-scheduler-1 from n2-standard-16 to n2-standard-8 (requires a stop/start)",
+          "command": "gcloud compute instances stop airflow-scheduler-1 --project acme-analytics-prod --zone us-central1-a \u0026\u0026 gcloud compute instances set-machine-type airflow-scheduler-1 --project acme-analytics-prod --zone us-central1-a --machine-type n2-standard-8 \u0026\u0026 gcloud compute instances start airflow-scheduler-1 --project acme-analytics-prod --zone us-central1-a"
+        }
+      ]
+    },
+    {
+      "id": "azure/vm/rg-analytics/vm-powerbi-gateway",
+      "provider": "azure",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "VirtualMachine",
+      "resource_id": "vm-powerbi-gateway",
+      "resource_name": "rg-analytics/vm-powerbi-gateway",
+      "current": "Standard_D16s_v5",
+      "recommended": "Standard_D8s_v5",
+      "utilization": "cpu avg 2.2% / p95 hour 8.4% / busiest hour 14.1% (7d)",
+      "reason": "Average CPU over 7 days is 2.2% and the 95th-percentile hour is 8.4%; after resizing, that hour stays under 60%. Short spikes (busiest sample 71%) are ignored.",
+      "monthly_cost_usd": 560.64,
+      "monthly_savings_usd": 280.32,
+      "metrics": {
+        "cpu_avg_pct": 2.2,
+        "cpu_max_hourly_pct": 14.1,
+        "cpu_max_pct": 71,
+        "cpu_p95_hourly_pct": 8.4
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize vm-powerbi-gateway from Standard_D16s_v5 to Standard_D8s_v5 (the VM restarts; deallocate first if the size is unavailable on its host)",
+          "command": "az vm resize --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-analytics -n vm-powerbi-gateway --size Standard_D8s_v5"
+        }
+      ]
+    },
+    {
+      "id": "k8s/shop/deployment/checkout-api/api",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "Deployment",
+      "resource_id": "checkout-api",
+      "resource_name": "deployment/checkout-api [api]",
+      "namespace": "shop",
+      "current": "cpu 2, mem 4Gi",
+      "recommended": "cpu 390m, mem 1116Mi",
+      "utilization": "cpu 16% / mem 22% peak",
+      "reason": "Peak usage across 6 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 351.14,
+      "monthly_savings_usd": 276.92,
+      "metrics": {
+        "peak_cpu_milli": 310,
+        "peak_memory_mib": 890,
+        "replicas": 6,
+        "request_cpu_milli": 2000,
+        "request_mem_mib": 4096
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower api requests on deployment/checkout-api",
+          "command": "kubectl -n shop set resources deployment/checkout-api -c api --requests=cpu=390m,memory=1116Mi",
+          "patch": {
+            "namespace": "shop",
+            "kind": "Deployment",
+            "name": "checkout-api",
+            "container": "api",
+            "current_requests": {
+              "cpu_millicores": 2000,
+              "memory_mib": 4096
+            },
+            "recommended_requests": {
+              "cpu_millicores": 390,
+              "memory_mib": 1116
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "azure/vm/rg-legacy/vm-build-agent-03",
+      "provider": "azure",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "VirtualMachine",
+      "resource_id": "vm-build-agent-03",
+      "resource_name": "rg-legacy/vm-build-agent-03",
+      "current": "Standard_E8s_v5",
+      "recommended": "Standard_E2s_v5",
+      "utilization": "cpu avg 1.1% / p95 hour 3.9% / busiest hour 9.6% (7d)",
+      "reason": "Average CPU over 7 days is 1.1% and the 95th-percentile hour is 3.9%; after resizing, that hour stays under 60%. Short spikes (busiest sample 94%) are ignored.",
+      "monthly_cost_usd": 367.92,
+      "monthly_savings_usd": 275.94,
+      "metrics": {
+        "cpu_avg_pct": 1.1,
+        "cpu_max_hourly_pct": 9.6,
+        "cpu_max_pct": 94,
+        "cpu_p95_hourly_pct": 3.9
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize vm-build-agent-03 from Standard_E8s_v5 to Standard_E2s_v5 (the VM restarts; deallocate first if the size is unavailable on its host)",
+          "command": "az vm resize --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-legacy -n vm-build-agent-03 --size Standard_E2s_v5"
+        }
+      ]
+    },
+    {
+      "id": "k8s/node/ip-10-0-2-55.ec2.internal",
+      "provider": "k8s",
+      "category": "node-consolidation",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "region": "us-east-1a",
+      "resource_type": "Node",
+      "resource_id": "ip-10-0-2-55.ec2.internal",
+      "resource_name": "ip-10-0-2-55.ec2.internal",
+      "current": "m6i.2xlarge (7910m cpu, 30310Mi mem)",
+      "recommended": "drain and remove",
+      "utilization": "requests cpu 14% / mem 13%, usage cpu 3% / mem 7%",
+      "reason": "Its pods fit on the remaining nodes while keeping them under 80% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.",
+      "monthly_cost_usd": 274.08,
+      "monthly_savings_usd": 274.08,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Cordon and drain the node, then remove it from its node pool",
+          "command": "kubectl cordon ip-10-0-2-55.ec2.internal \u0026\u0026 kubectl drain ip-10-0-2-55.ec2.internal --ignore-daemonsets --delete-emptydir-data --timeout=10m"
+        }
+      ]
+    },
+    {
+      "id": "k8s/node/ip-10-0-3-09.ec2.internal",
+      "provider": "k8s",
+      "category": "node-consolidation",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "region": "us-east-1b",
+      "resource_type": "Node",
+      "resource_id": "ip-10-0-3-09.ec2.internal",
+      "resource_name": "ip-10-0-3-09.ec2.internal",
+      "current": "m6i.2xlarge (7910m cpu, 30310Mi mem)",
+      "recommended": "drain and remove",
+      "utilization": "requests cpu 11% / mem 9%, usage cpu 2% / mem 5%",
+      "reason": "Its pods fit on the remaining nodes while keeping them under 80% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.",
+      "monthly_cost_usd": 274.08,
+      "monthly_savings_usd": 274.08,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Cordon and drain the node, then remove it from its node pool",
+          "command": "kubectl cordon ip-10-0-3-09.ec2.internal \u0026\u0026 kubectl drain ip-10-0-3-09.ec2.internal --ignore-daemonsets --delete-emptydir-data --timeout=10m"
+        }
+      ]
+    },
+    {
+      "id": "azure/mysql-flexible/rg-wordpress/mysql-wp-staging",
+      "provider": "azure",
+      "category": "database-downsize",
+      "severity": "medium",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "MySQLFlexibleServer",
+      "resource_id": "mysql-wp-staging",
+      "resource_name": "rg-wordpress/mysql-wp-staging (MySQL)",
+      "current": "Standard_D4ds_v4",
+      "recommended": "stop server",
+      "utilization": "cpu avg 0.9%, max conns 0 (7d)",
+      "reason": "No client connections in 7 days. A stopped server bills only storage, but Azure restarts it automatically after 30 days: delete it (after a backup) if it is no longer needed.",
+      "monthly_cost_usd": 259.88,
+      "monthly_savings_usd": 259.88,
+      "metrics": {
+        "connections_max": 0,
+        "cpu_avg_pct": 0.9,
+        "cpu_max_pct": 2.1
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Stop the server (it restarts automatically after 30 days)",
+          "command": "az mysql flexible-server stop --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-wordpress -n mysql-wp-staging"
+        }
+      ]
+    },
+    {
+      "id": "k8s/ml/deployment/embedding-svc/server",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "Deployment",
+      "resource_id": "embedding-svc",
+      "resource_name": "deployment/embedding-svc [server]",
+      "namespace": "ml",
+      "current": "cpu 4, mem 16Gi",
+      "recommended": "cpu 1080m, mem 7320Mi",
+      "utilization": "cpu 22% / mem 36% peak",
+      "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 283.58,
+      "monthly_savings_usd": 189.52,
+      "metrics": {
+        "peak_cpu_milli": 864,
+        "peak_memory_mib": 5856,
+        "replicas": 2,
+        "request_cpu_milli": 4000,
+        "request_mem_mib": 16384
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower server requests on deployment/embedding-svc",
+          "command": "kubectl -n ml set resources deployment/embedding-svc -c server --requests=cpu=1080m,memory=7320Mi",
+          "patch": {
+            "namespace": "ml",
+            "kind": "Deployment",
+            "name": "embedding-svc",
+            "container": "server",
+            "current_requests": {
+              "cpu_millicores": 4000,
+              "memory_mib": 16384
+            },
+            "recommended_requests": {
+              "cpu_millicores": 1080,
+              "memory_mib": 7320
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "do/db/9cc10173-e9ea-4176-9dbc-a4cee4c4ff30",
+      "provider": "do",
+      "category": "database-downsize",
+      "severity": "medium",
+      "account": "acme-platform",
+      "region": "nyc3",
+      "resource_type": "ManagedDatabase",
+      "resource_id": "9cc10173-e9ea-4176-9dbc-a4cee4c4ff30",
+      "resource_name": "sessions-db (pg)",
+      "current": "db-s-4vcpu-8gb x3",
+      "recommended": "db-s-2vcpu-4gb x3",
+      "utilization": "cpu max 4.3%, conns max 9 (peak over 28 samples / 7d)",
+      "reason": "CPU stays below 10%. Confirm with the Insights graph before resizing; resizes are online but cannot shrink disk.",
+      "monthly_cost_usd": 360,
+      "monthly_savings_usd": 180,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize the cluster to the smaller plan",
+          "command": "doctl databases resize 9cc10173-e9ea-4176-9dbc-a4cee4c4ff30 --size db-s-2vcpu-4gb --num-nodes 3 --wait"
+        }
+      ]
+    },
+    {
+      "id": "gcp/disk/spark-shuffle-ssd-3",
+      "provider": "gcp",
+      "category": "orphaned-volume",
+      "severity": "medium",
+      "account": "acme-analytics-prod",
+      "region": "us-central1-b",
+      "resource_type": "PersistentDisk",
+      "resource_id": "spark-shuffle-ssd-3",
+      "resource_name": "spark-shuffle-ssd-3",
+      "current": "pd-ssd 1000GB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "detached since 2026-09-14",
+      "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
+      "monthly_cost_usd": 170,
+      "monthly_savings_usd": 170,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the disk, then delete it",
+          "command": "gcloud compute snapshots create spark-shuffle-ssd-3-torqbit-backup --project acme-analytics-prod --source-disk spark-shuffle-ssd-3 --source-disk-zone us-central1-b \u0026\u0026 gcloud compute disks delete spark-shuffle-ssd-3 --project acme-analytics-prod --zone us-central1-b --quiet",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "k8s/monitoring/daemonset/fluent-bit/fluent-bit",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "DaemonSet",
+      "resource_id": "fluent-bit",
+      "resource_name": "daemonset/fluent-bit [fluent-bit]",
+      "namespace": "monitoring",
+      "current": "cpu 500m, mem 1Gi",
+      "recommended": "cpu 50m, mem 148Mi",
+      "utilization": "cpu 8% / mem 12% peak",
+      "reason": "Peak usage across 12 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 175.57,
+      "monthly_savings_usd": 156.36,
+      "metrics": {
+        "peak_cpu_milli": 38,
+        "peak_memory_mib": 118,
+        "replicas": 12,
+        "request_cpu_milli": 500,
+        "request_mem_mib": 1024
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower fluent-bit requests on daemonset/fluent-bit",
+          "command": "kubectl -n monitoring set resources daemonset/fluent-bit -c fluent-bit --requests=cpu=50m,memory=148Mi",
+          "patch": {
+            "namespace": "monitoring",
+            "kind": "DaemonSet",
+            "name": "fluent-bit",
+            "container": "fluent-bit",
+            "current_requests": {
+              "cpu_millicores": 500,
+              "memory_mib": 1024
+            },
+            "recommended_requests": {
+              "cpu_millicores": 50,
+              "memory_mib": 148
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "aws/vm/i-0a7c3e5b9d1f24680",
+      "provider": "aws",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "VirtualMachine",
+      "resource_id": "i-0a7c3e5b9d1f24680",
+      "resource_name": "reporting-batch",
+      "current": "m5.2xlarge",
+      "recommended": "m5.xlarge",
+      "utilization": "cpu avg 2.4% / p95 hour 9.8% / busiest hour 13.5% (7d)",
+      "reason": "Average CPU over 7 days is 2.4% and the 95th-percentile hour is 9.8%; after resizing, that hour stays under 60%. Short spikes (busiest sample 88%) are ignored.",
+      "monthly_cost_usd": 280.32,
+      "monthly_savings_usd": 140.16,
+      "metrics": {
+        "cpu_avg_pct": 2.4,
+        "cpu_max_hourly_pct": 13.5,
+        "cpu_max_pct": 88,
+        "cpu_p95_hourly_pct": 9.8
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize i-0a7c3e5b9d1f24680 from m5.2xlarge to m5.xlarge (requires a stop/start)",
+          "command": "aws ec2 stop-instances --region us-east-1 --instance-ids i-0a7c3e5b9d1f24680 \u0026\u0026 aws ec2 wait instance-stopped --region us-east-1 --instance-ids i-0a7c3e5b9d1f24680 \u0026\u0026 aws ec2 modify-instance-attribute --region us-east-1 --instance-id i-0a7c3e5b9d1f24680 --instance-type '{\"Value\": \"m5.xlarge\"}' \u0026\u0026 aws ec2 start-instances --region us-east-1 --instance-ids i-0a7c3e5b9d1f24680"
+        }
+      ]
+    },
+    {
+      "id": "azure/disk/rg-legacy/vm-build-agent-01_DataDisk_0",
+      "provider": "azure",
+      "category": "orphaned-volume",
+      "severity": "medium",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "ManagedDisk",
+      "resource_id": "/subscriptions/8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13/resourceGroups/rg-legacy/providers/Microsoft.Compute/disks/vm-build-agent-01_DataDisk_0",
+      "resource_name": "rg-legacy/vm-build-agent-01_DataDisk_0",
+      "current": "Premium_LRS 1024GiB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 88d since last change",
+      "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
+      "monthly_cost_usd": 135.17,
+      "monthly_savings_usd": 135.17,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Create an incremental snapshot, then delete the disk",
+          "command": "az snapshot create --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-legacy -n vm-build-agent-01_DataDisk_0-torqbit-backup --source /subscriptions/8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13/resourceGroups/rg-legacy/providers/Microsoft.Compute/disks/vm-build-agent-01_DataDisk_0 --incremental true \u0026\u0026 az disk delete --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-legacy -n vm-build-agent-01_DataDisk_0 --yes",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "aws/rds/staging-mysql-2023",
+      "provider": "aws",
+      "category": "database-downsize",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "RDSInstance",
+      "resource_id": "staging-mysql-2023",
+      "resource_name": "staging-mysql-2023 (mysql)",
+      "current": "db.m5.large",
+      "recommended": "snapshot and delete",
+      "utilization": "cpu avg 1.2%, max conns 0 (7d)",
+      "reason": "No client connections in 7 days.",
+      "monthly_cost_usd": 124.83,
+      "monthly_savings_usd": 124.83,
+      "metrics": {
+        "connections_max": 0,
+        "cpu_avg_pct": 1.2,
+        "cpu_max_pct": 3.4
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Delete with a final snapshot (restorable at any time)",
+          "command": "aws rds delete-db-instance --region us-east-1 --db-instance-identifier staging-mysql-2023 --final-db-snapshot-identifier staging-mysql-2023-torqbit-final-DATE",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "aws/ebs/vol-0bb1c2d3e4f5a6b7c",
+      "provider": "aws",
+      "category": "orphaned-volume",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "EBSVolume",
+      "resource_id": "vol-0bb1c2d3e4f5a6b7c",
+      "resource_name": "old-elasticsearch-data-2",
+      "current": "gp2 1000GiB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 142d old",
+      "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
+      "monthly_cost_usd": 100,
+      "monthly_savings_usd": 100,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the volume, wait for it to complete, then delete the volume",
+          "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-0bb1c2d3e4f5a6b7c --description \"torqbit backup of vol-0bb1c2d3e4f5a6b7c\" --query SnapshotId --output text) \u0026\u0026 aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" \u0026\u0026 aws ec2 delete-volume --region us-east-1 --volume-id vol-0bb1c2d3e4f5a6b7c",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "k8s/shop/deployment/cart/cart",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "medium",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "Deployment",
+      "resource_id": "cart",
+      "resource_name": "deployment/cart [cart]",
+      "namespace": "shop",
+      "current": "cpu 1, mem 2Gi",
+      "recommended": "cpu 150m, mem 428Mi",
+      "utilization": "cpu 12% / mem 17% peak",
+      "reason": "Peak usage across 4 replica(s) plus 25% headroom is well below requests. An HPA scales this workload: utilization targets are relative to requests, so lowering requests raises reported utilization and may add replicas; adjust the HPA target with this change.",
+      "monthly_cost_usd": 117.05,
+      "monthly_savings_usd": 98.03,
+      "metrics": {
+        "peak_cpu_milli": 120,
+        "peak_memory_mib": 340,
+        "replicas": 4,
+        "request_cpu_milli": 1000,
+        "request_mem_mib": 2048
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower cart requests on deployment/cart",
+          "command": "kubectl -n shop set resources deployment/cart -c cart --requests=cpu=150m,memory=428Mi",
+          "patch": {
+            "namespace": "shop",
+            "kind": "Deployment",
+            "name": "cart",
+            "container": "cart",
+            "current_requests": {
+              "cpu_millicores": 1000,
+              "memory_mib": 2048
+            },
+            "recommended_requests": {
+              "cpu_millicores": 150,
+              "memory_mib": 428
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "aws/vm/i-02468ace13579bdf0",
+      "provider": "aws",
+      "category": "vm-downsize",
+      "severity": "medium",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "VirtualMachine",
+      "resource_id": "i-02468ace13579bdf0",
+      "resource_name": "bastion-old",
+      "current": "t3.xlarge",
+      "recommended": "t3.medium",
+      "utilization": "cpu avg 0.6% / p95 hour 1.1% / busiest hour 4.2% (7d)",
+      "reason": "Average CPU over 7 days is 0.6% and the 95th-percentile hour is 1.1%; after resizing, that hour stays under 60%. Short spikes (busiest sample 61%) are ignored.",
+      "monthly_cost_usd": 121.47,
+      "monthly_savings_usd": 91.1,
+      "metrics": {
+        "cpu_avg_pct": 0.6,
+        "cpu_max_hourly_pct": 4.2,
+        "cpu_max_pct": 61,
+        "cpu_p95_hourly_pct": 1.1
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize i-02468ace13579bdf0 from t3.xlarge to t3.medium (requires a stop/start)",
+          "command": "aws ec2 stop-instances --region us-east-1 --instance-ids i-02468ace13579bdf0 \u0026\u0026 aws ec2 wait instance-stopped --region us-east-1 --instance-ids i-02468ace13579bdf0 \u0026\u0026 aws ec2 modify-instance-attribute --region us-east-1 --instance-id i-02468ace13579bdf0 --instance-type '{\"Value\": \"t3.medium\"}' \u0026\u0026 aws ec2 start-instances --region us-east-1 --instance-ids i-02468ace13579bdf0"
+        }
+      ]
+    },
+    {
+      "id": "do/volume/506f78a4-e098-11e5-ad9f-000f53306ae1",
+      "provider": "do",
+      "category": "orphaned-volume",
+      "severity": "medium",
+      "account": "acme-platform",
+      "region": "nyc3",
+      "resource_type": "Volume",
+      "resource_id": "506f78a4-e098-11e5-ad9f-000f53306ae1",
+      "resource_name": "minio-data-old",
+      "current": "500GB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 97d old",
+      "reason": "Volume is not attached to any Droplet.",
+      "monthly_cost_usd": 50,
+      "monthly_savings_usd": 50,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the volume, then delete it",
+          "command": "doctl compute volume snapshot 506f78a4-e098-11e5-ad9f-000f53306ae1 --snapshot-name minio-data-old-torqbit-backup \u0026\u0026 doctl compute volume delete 506f78a4-e098-11e5-ad9f-000f53306ae1 --force",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "do/vm/381245097",
+      "provider": "do",
+      "category": "vm-downsize",
+      "severity": "low",
+      "account": "acme-platform",
+      "region": "nyc3",
+      "resource_type": "VirtualMachine",
+      "resource_id": "381245097",
+      "resource_name": "wp-marketing-01",
+      "current": "s-8vcpu-16gb",
+      "recommended": "s-4vcpu-8gb",
+      "utilization": "cpu avg 1.8% / p95 hour 6.3% / busiest hour 12.4% (7d)",
+      "reason": "Average CPU over 7 days is 1.8% and the 95th-percentile hour is 6.3%; after resizing, that hour stays under 60%. Short spikes (busiest sample 84%) are ignored.",
+      "monthly_cost_usd": 96,
+      "monthly_savings_usd": 48,
+      "metrics": {
+        "cpu_avg_pct": 1.8,
+        "cpu_max_hourly_pct": 12.4,
+        "cpu_max_pct": 84,
+        "cpu_p95_hourly_pct": 6.3
+      },
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Resize 381245097 from s-8vcpu-16gb to s-4vcpu-8gb (requires a stop/start)",
+          "command": "doctl compute droplet-action power-off 381245097 --wait \u0026\u0026 doctl compute droplet-action resize 381245097 --size s-4vcpu-8gb --wait \u0026\u0026 doctl compute droplet-action power-on 381245097 --wait"
+        }
+      ]
+    },
+    {
+      "id": "aws/ebs/vol-07f6e5d4c3b2a1908",
+      "provider": "aws",
+      "category": "orphaned-volume",
+      "severity": "low",
+      "account": "412345678901",
+      "region": "us-east-1",
+      "resource_type": "EBSVolume",
+      "resource_id": "vol-07f6e5d4c3b2a1908",
+      "resource_name": "vol-07f6e5d4c3b2a1908",
+      "current": "gp3 500GiB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 23d old",
+      "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
+      "monthly_cost_usd": 40,
+      "monthly_savings_usd": 40,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the volume, wait for it to complete, then delete the volume",
+          "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-07f6e5d4c3b2a1908 --description \"torqbit backup of vol-07f6e5d4c3b2a1908\" --query SnapshotId --output text) \u0026\u0026 aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" \u0026\u0026 aws ec2 delete-volume --region us-east-1 --volume-id vol-07f6e5d4c3b2a1908",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "azure/disk/rg-analytics/sqlvm-old-logs",
+      "provider": "azure",
+      "category": "orphaned-volume",
+      "severity": "low",
+      "account": "8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13",
+      "region": "eastus",
+      "resource_type": "ManagedDisk",
+      "resource_id": "/subscriptions/8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13/resourceGroups/rg-analytics/providers/Microsoft.Compute/disks/sqlvm-old-logs",
+      "resource_name": "rg-analytics/sqlvm-old-logs",
+      "current": "StandardSSD_LRS 512GiB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "unattached, 203d since last change",
+      "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
+      "monthly_cost_usd": 38.4,
+      "monthly_savings_usd": 38.4,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Create an incremental snapshot, then delete the disk",
+          "command": "az snapshot create --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-analytics -n sqlvm-old-logs-torqbit-backup --source /subscriptions/8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13/resourceGroups/rg-analytics/providers/Microsoft.Compute/disks/sqlvm-old-logs --incremental true \u0026\u0026 az disk delete --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-analytics -n sqlvm-old-logs --yes",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "gcp/disk/ml-notebook-home-jdoe",
+      "provider": "gcp",
+      "category": "orphaned-volume",
+      "severity": "low",
+      "account": "acme-analytics-prod",
+      "region": "us-central1-a",
+      "resource_type": "PersistentDisk",
+      "resource_id": "ml-notebook-home-jdoe",
+      "resource_name": "ml-notebook-home-jdoe",
+      "current": "pd-balanced 250GB, unattached",
+      "recommended": "snapshot and delete",
+      "utilization": "never attached",
+      "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
+      "monthly_cost_usd": 25,
+      "monthly_savings_usd": 25,
+      "actions": [
+        {
+          "kind": "cli",
+          "description": "Snapshot the disk, then delete it",
+          "command": "gcloud compute snapshots create ml-notebook-home-jdoe-torqbit-backup --project acme-analytics-prod --source-disk ml-notebook-home-jdoe --source-disk-zone us-central1-a \u0026\u0026 gcloud compute disks delete ml-notebook-home-jdoe --project acme-analytics-prod --zone us-central1-a --quiet",
+          "destructive": true
+        }
+      ]
+    },
+    {
+      "id": "k8s/ml/deployment/embedding-svc/envoy",
+      "provider": "k8s",
+      "category": "pod-rightsizing",
+      "severity": "low",
+      "account": "prod-eks-us-east-1",
+      "resource_type": "Deployment",
+      "resource_id": "embedding-svc",
+      "resource_name": "deployment/embedding-svc [envoy]",
+      "namespace": "ml",
+      "current": "cpu 500m, mem 512Mi",
+      "recommended": "cpu 35m, mem 76Mi",
+      "utilization": "cpu 6% / mem 11% peak",
+      "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests.",
+      "monthly_cost_usd": 26.17,
+      "monthly_savings_usd": 24.09,
+      "metrics": {
+        "peak_cpu_milli": 28,
+        "peak_memory_mib": 58,
+        "replicas": 2,
+        "request_cpu_milli": 500,
+        "request_mem_mib": 512
+      },
+      "actions": [
+        {
+          "kind": "k8s-patch",
+          "description": "Lower envoy requests on deployment/embedding-svc",
+          "command": "kubectl -n ml set resources deployment/embedding-svc -c envoy --requests=cpu=35m,memory=76Mi",
+          "patch": {
+            "namespace": "ml",
+            "kind": "Deployment",
+            "name": "embedding-svc",
+            "container": "envoy",
+            "current_requests": {
+              "cpu_millicores": 500,
+              "memory_mib": 512
+            },
+            "recommended_requests": {
+              "cpu_millicores": 35,
+              "memory_mib": 76
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "total_monthly_cost_usd": 15356.38,
+  "total_monthly_savings_usd": 11836.36,
+  "savings_by_provider": {
+    "ai": 3718.22,
+    "aws": 1883.39,
+    "azure": 2982.32,
+    "do": 278,
+    "gcp": 873.07,
+    "k8s": 2101.36
+  },
+  "savings_by_category": {
+    "ai-model-downgrade": 3718.22,
+    "database-downsize": 3681.81,
+    "node-consolidation": 548.16,
+    "orphaned-volume": 843.57,
+    "pod-rightsizing": 1553.2,
+    "vm-downsize": 1491.4
+  }
+}

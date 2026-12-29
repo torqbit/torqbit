@@ -1,0 +1,5 @@
+{"items": [
+ {"name": "quiet-pg", "region": "us-central1", "state": "RUNNABLE", "instanceType": "CLOUD_SQL_INSTANCE", "databaseVersion": "POSTGRES_15", "settings": {"tier": "db-custom-8-30720", "availabilityType": "REGIONAL", "activationPolicy": "ALWAYS"}},
+ {"name": "unused-mysql", "region": "us-central1", "state": "RUNNABLE", "instanceType": "CLOUD_SQL_INSTANCE", "databaseVersion": "MYSQL_8_0", "settings": {"tier": "db-n1-standard-4", "availabilityType": "ZONAL", "activationPolicy": "ALWAYS"}},
+ {"name": "stopped", "region": "us-central1", "state": "RUNNABLE", "instanceType": "CLOUD_SQL_INSTANCE", "databaseVersion": "MYSQL_8_0", "settings": {"tier": "db-n1-standard-4", "activationPolicy": "NEVER"}}
+]}

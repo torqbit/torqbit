@@ -29,16 +29,23 @@ var gcpScopes = []string{
 	sqladmin.SqlserviceAdminScope, // Cloud SQL has no read-only scope; grant roles/cloudsql.viewer
 }
 
-// GCPScanner finds idle Compute Engine VMs, idle Cloud SQL instances and
+// GCPScanner collects Compute Engine VMs, Cloud SQL instances and
 // unattached persistent disks. Grant roles/compute.viewer,
 // roles/cloudsql.viewer and roles/monitoring.viewer.
 type GCPScanner struct {
-	cfg       config.GCPAuditConfig
-	lookback  int
-	vmIdlePct float64
-	dbIdlePct float64
-	log       *slog.Logger
-	now       func() time.Time
+	cfg      config.GCPAuditConfig
+	lookback int
+	log      *slog.Logger
+	now      func() time.Time
+	connect  func(context.Context) (*gcpServices, error)
+	services *gcpServices // set by Discover
+}
+
+type gcpServices struct {
+	projects   []string
+	compute    *compute.Service
+	monitoring *monitoring.Service
+	sql        *sqladmin.Service
 }
 
 // NewGCPScanner builds a GCP scanner.
@@ -46,13 +53,15 @@ func NewGCPScanner(a config.AuditConfig, log *slog.Logger) *GCPScanner {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &GCPScanner{cfg: a.GCP, lookback: max(a.LookbackDays, 1), vmIdlePct: a.VMIdleCPUPercent, dbIdlePct: a.DBIdleCPUPercent, log: log, now: time.Now}
+	s := &GCPScanner{cfg: a.GCP, lookback: max(a.LookbackDays, 1), log: log, now: time.Now}
+	s.connect = s.defaultServices
+	return s
 }
 
-// Name implements Scanner.
+// Name implements Collector.
 func (s *GCPScanner) Name() Provider { return ProviderGCP }
 
-// Detect implements Scanner.
+// Detect implements Collector.
 func (s *GCPScanner) Detect() (bool, string) {
 	if v := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); v != "" {
 		return true, "GOOGLE_APPLICATION_CREDENTIALS"
@@ -74,8 +83,7 @@ func (s *GCPScanner) Detect() (bool, string) {
 	return false, "no Google application default credentials found"
 }
 
-// Scan implements Scanner.
-func (s *GCPScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
+func (s *GCPScanner) defaultServices(ctx context.Context) (*gcpServices, error) {
 	creds, err := google.FindDefaultCredentials(ctx, gcpScopes...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotConfigured, err)
@@ -102,33 +110,63 @@ func (s *GCPScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
 		return nil, err
 	}
 
-	var out []WasteFinding
-	var errs []error
-	for _, p := range projects {
-		if f, err := s.scanCompute(ctx, cs, ms, p); err != nil {
-			errs = append(errs, fmt.Errorf("%s compute: %w", p, err))
-		} else {
-			out = append(out, f...)
-		}
-		if f, err := s.scanCloudSQL(ctx, ss, ms, p); err != nil {
-			errs = append(errs, fmt.Errorf("%s cloudsql: %w", p, err))
-		} else {
-			out = append(out, f...)
-		}
-		if f, err := s.scanDisks(ctx, cs, p); err != nil {
-			errs = append(errs, fmt.Errorf("%s disks: %w", p, err))
-		} else {
-			out = append(out, f...)
-		}
-	}
-	return out, errors.Join(errs...)
+	return &gcpServices{projects, cs, ms, ss}, nil
 }
 
-func (s *GCPScanner) scanCompute(ctx context.Context, cs *compute.Service, ms *monitoring.Service, project string) ([]WasteFinding, error) {
-	type vm struct{ id, name, zone, mt string }
-	var vms []vm
+// Discover implements Collector.
+func (s *GCPScanner) Discover(ctx context.Context) (*Inventory, error) {
+	var err error
+	if s.services, err = s.connect(ctx); err != nil {
+		return nil, err
+	}
+	inv := &Inventory{}
+	var errs []error
+	for _, p := range s.services.projects {
+		for _, part := range []struct {
+			name string
+			kind Kind
+			list func(context.Context, string) ([]*Resource, error)
+		}{{"compute", KindVM, s.listVMs}, {"cloudsql", KindDatabase, s.listCloudSQL}, {"disks", KindVolume, s.listDisks}} {
+			rs, err := part.list(ctx, p)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s %s: %w", p, part.name, err))
+				continue
+			}
+			inv.add(Scope{Account: p, Kind: part.kind}, rs)
+		}
+	}
+	return inv, errors.Join(errs...)
+}
+
+// Metrics implements Collector.
+func (s *GCPScanner) Metrics(ctx context.Context, rs []*Resource) error {
+	vms, dbs := map[string][]*Resource{}, map[string][]*Resource{}
+	for _, r := range rs {
+		switch r.Kind {
+		case KindVM:
+			vms[r.Account] = append(vms[r.Account], r)
+		case KindDatabase:
+			dbs[r.Account] = append(dbs[r.Account], r)
+		}
+	}
+	var errs []error
+	for _, p := range sortedKeys(vms) {
+		if err := s.measureVMs(ctx, p, vms[p]); err != nil {
+			errs = append(errs, fmt.Errorf("%s compute: %w", p, err))
+		}
+	}
+	for _, p := range sortedKeys(dbs) {
+		if err := s.measureCloudSQL(ctx, p, dbs[p]); err != nil {
+			errs = append(errs, fmt.Errorf("%s cloudsql: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *GCPScanner) listVMs(ctx context.Context, project string) ([]*Resource, error) {
+	var out []*Resource
 	cutoff := s.now().AddDate(0, 0, -s.lookback)
-	err := cs.Instances.AggregatedList(project).Filter(`status = "RUNNING"`).Pages(ctx, func(l *compute.InstanceAggregatedList) error {
+	err := s.services.compute.Instances.AggregatedList(project).Filter(`status = "RUNNING"`).Pages(ctx, func(l *compute.InstanceAggregatedList) error {
 		for _, scoped := range l.Items {
 			for _, i := range scoped.Instances {
 				if t, err := time.Parse(time.RFC3339, i.CreationTimestamp); err == nil && t.After(cutoff) {
@@ -141,77 +179,74 @@ func (s *GCPScanner) scanCompute(ctx context.Context, cs *compute.Service, ms *m
 				if _, gke := i.Labels["goog-gke-node"]; gke {
 					continue
 				}
-				vms = append(vms, vm{strconv.FormatUint(i.Id, 10), i.Name, path.Base(i.Zone), path.Base(i.MachineType)})
+				r := gcpVM(project, path.Base(i.Zone), i.Name, path.Base(i.MachineType)).setTags(i.Labels)
+				r.probe, r.NoData = strconv.FormatUint(i.Id, 10), true
+				out = append(out, r)
 			}
 		}
 		return nil
 	})
-	if err != nil || len(vms) == 0 {
-		return nil, err
-	}
-	filter := `metric.type="compute.googleapis.com/instance/cpu/utilization" AND resource.type="gce_instance"`
-	avg, err := s.series(ctx, ms, project, filter, "ALIGN_MEAN", "instance_id")
-	if err != nil {
-		return nil, err
-	}
-	mx, err := s.series(ctx, ms, project, filter, "ALIGN_MAX", "instance_id")
-	if err != nil {
-		return nil, err
-	}
-	var out []WasteFinding
-	for _, v := range vms {
-		a, ok := avg[v.id]
-		if !ok || len(a.hourly) < s.lookback*24/2 {
-			s.log.Debug("gce instance skipped", "instance", v.name, "machine_type", v.mt, "reason", "not enough CPU history")
-			continue
-		}
-		cpu := a.percentCPU(mx[v.id].max)
-		if cpu.Avg >= s.vmIdlePct || vmSteps(cpu) == 0 {
-			reason := skipPeakCPU
-			if cpu.Avg >= s.vmIdlePct {
-				reason = "average CPU at or above vm_idle_cpu_percent"
-			}
-			s.log.Debug("gce instance skipped", "instance", v.name, "machine_type", v.mt, "reason", reason,
-				"cpu_avg_pct", round1(cpu.Avg), "cpu_p95_hour_pct", round1(cpu.P95Hourly), "cpu_busiest_hour_pct", round1(cpu.MaxHourly))
-			continue
-		}
-		rec, ok := DownsizeGCPMachineType(v.mt)
-		if !ok {
-			continue
-		}
-		cur, ok1 := GCPHourlyPrice(v.mt)
-		nxt, ok2 := GCPHourlyPrice(rec)
-		if !ok1 || !ok2 {
-			continue
-		}
-		cmd := gcpResizeCmd(project, v.zone, v.name, rec)
-		out = append(out, vmFinding(ProviderGCP, v.name, v.name, project, v.zone, v.mt, rec, cur, nxt, cpu, s.lookback, cmd))
-	}
-	return out, nil
+	return out, err
 }
 
-func (s *GCPScanner) scanCloudSQL(ctx context.Context, ss *sqladmin.Service, ms *monitoring.Service, project string) ([]WasteFinding, error) {
-	var dbs []*sqladmin.DatabaseInstance
-	err := ss.Instances.List(project).Pages(ctx, func(l *sqladmin.InstancesListResponse) error {
+func gcpVM(project, zone, name, machineType string) *Resource {
+	return &Resource{Kind: KindVM, Provider: ProviderGCP, Account: project, Region: zone, Type: "VirtualMachine", ID: name, Name: name,
+		findingID: "gcp/vm/" + name, VM: &VMSpec{Size: machineType}}
+}
+
+func (s *GCPScanner) measureVMs(ctx context.Context, project string, rs []*Resource) error {
+	filter := `metric.type="compute.googleapis.com/instance/cpu/utilization" AND resource.type="gce_instance"`
+	avg, err := s.series(ctx, project, filter, "ALIGN_MEAN", "instance_id")
+	if err != nil {
+		return err
+	}
+	mx, err := s.series(ctx, project, filter, "ALIGN_MAX", "instance_id")
+	if err != nil {
+		return err
+	}
+	for _, r := range rs {
+		id, _ := r.probe.(string)
+		a, ok := avg[id]
+		if !ok || len(a.hourly) < s.lookback*24/2 {
+			r.Skip = skipHistory
+			continue
+		}
+		r.setCPU(a.percentCPU(mx[id].max))
+		r.NoData = false
+	}
+	return nil
+}
+
+func (s *GCPScanner) listCloudSQL(ctx context.Context, project string) ([]*Resource, error) {
+	var out []*Resource
+	err := s.services.sql.Instances.List(project).Pages(ctx, func(l *sqladmin.InstancesListResponse) error {
 		for _, d := range l.Items {
 			if d.State == "RUNNABLE" && d.InstanceType == "CLOUD_SQL_INSTANCE" && d.Settings != nil && d.Settings.ActivationPolicy != "NEVER" {
-				dbs = append(dbs, d)
+				r := gcpDatabase(project, d.Region, d.Name, d.DatabaseVersion, d.Settings.Tier, d.Settings.AvailabilityType == "REGIONAL").setTags(d.Settings.UserLabels)
+				r.NoData = true
+				out = append(out, r)
 			}
 		}
 		return nil
 	})
-	if err != nil || len(dbs) == 0 {
-		return nil, err
-	}
+	return out, err
+}
+
+func gcpDatabase(project, region, name, version, tier string, ha bool) *Resource {
+	return &Resource{Kind: KindDatabase, Provider: ProviderGCP, Account: project, Region: region, Type: "CloudSQLInstance", ID: name, Name: name,
+		findingID: "gcp/cloudsql/" + name, displayName: fmt.Sprintf("%s (%s)", name, version), DB: &DBSpec{Class: tier, HA: ha, Nodes: 1}}
+}
+
+func (s *GCPScanner) measureCloudSQL(ctx context.Context, project string, rs []*Resource) error {
 	cpuF := `metric.type="cloudsql.googleapis.com/database/cpu/utilization" AND resource.type="cloudsql_database"`
-	cpuAvg, err := s.series(ctx, ms, project, cpuF, "ALIGN_MEAN", "database_id")
+	cpuAvg, err := s.series(ctx, project, cpuF, "ALIGN_MEAN", "database_id")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// MySQL/SQL Server expose network/connections; PostgreSQL num_backends.
 	conns := map[string]seriesStat{}
 	for _, m := range []string{"cloudsql.googleapis.com/database/network/connections", "cloudsql.googleapis.com/database/postgresql/num_backends"} {
-		c, err := s.series(ctx, ms, project, fmt.Sprintf(`metric.type="%s" AND resource.type="cloudsql_database"`, m), "ALIGN_MAX", "database_id")
+		c, err := s.series(ctx, project, fmt.Sprintf(`metric.type="%s" AND resource.type="cloudsql_database"`, m), "ALIGN_MAX", "database_id")
 		if err != nil {
 			s.log.Debug("cloud sql connection metric unavailable", "metric", m, "err", err)
 			continue
@@ -220,89 +255,29 @@ func (s *GCPScanner) scanCloudSQL(ctx context.Context, ss *sqladmin.Service, ms 
 			conns[k] = v
 		}
 	}
-	var out []WasteFinding
-	for _, d := range dbs {
-		key := project + ":" + d.Name
-		a, ok := cpuAvg[key]
-		if !ok {
-			continue
-		}
-		ha := d.Settings.AvailabilityType == "REGIONAL"
-		hourly, ok := CloudSQLHourlyPrice(d.Settings.Tier, ha)
-		if !ok {
-			continue
-		}
-		c, haveConns := conns[key]
-		f, ok := cloudSQLFinding(project, d.Region, d.Name, d.DatabaseVersion, d.Settings.Tier, ha, hourly,
-			a.avg*100, a.percentCPU(0).MaxHourly, c.max, haveConns, s.dbIdlePct, s.lookback)
-		if ok {
-			out = append(out, f)
+	for _, r := range rs {
+		key := project + ":" + r.ID
+		if a, ok := cpuAvg[key]; ok {
+			c, haveConns := conns[key]
+			r.setUsage(a.avg*100, a.percentCPU(0).MaxHourly, c.max, haveConns)
 		}
 	}
-	return out, nil
+	return nil
 }
 
-func cloudSQLFinding(project, region, name, version, tier string, ha bool, hourly, avgCPU, maxCPU, maxConns float64, haveConns bool, idlePct float64, lookback int) (WasteFinding, bool) {
-	cost := hourly * HoursPerMonth
-	f := WasteFinding{
-		ID:             "gcp/cloudsql/" + name,
-		Provider:       ProviderGCP,
-		Category:       CategoryDatabaseIdle,
-		Account:        project,
-		Region:         region,
-		ResourceType:   "CloudSQLInstance",
-		ResourceID:     name,
-		ResourceName:   fmt.Sprintf("%s (%s)", name, version),
-		Current:        tier + map[bool]string{true: " HA"}[ha],
-		Utilization:    fmt.Sprintf("cpu avg %.1f%%, max conns %.0f (%dd)", avgCPU, maxConns, lookback),
-		MonthlyCostUSD: cost,
-		Metrics:        map[string]float64{"cpu_avg_pct": avgCPU, "cpu_max_pct": maxCPU, "connections_max": maxConns},
-	}
-	switch {
-	case haveConns && maxConns < 1:
-		f.Recommended = "stop (activation-policy NEVER)"
-		f.Reason = fmt.Sprintf("No client connections in %d days. Stopped instances bill only for storage.", lookback)
-		f.MonthlySavingsUSD = cost
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Stop the instance; restart any time with --activation-policy=ALWAYS",
-			Command:     fmt.Sprintf("gcloud sql instances patch %s --project %s --activation-policy=NEVER", shellQuote(name), project),
-		}}
-	case avgCPU < idlePct && maxCPU < 40:
-		rec, ok := DownsizeCloudSQLTier(tier)
-		if !ok {
-			return f, false
-		}
-		nxt, _ := CloudSQLHourlyPrice(rec, ha)
-		f.Recommended = rec
-		f.Reason = fmt.Sprintf("Average CPU %.1f%% is below %.0f%% over %d days. Tier changes restart the instance.", avgCPU, idlePct, lookback)
-		f.MonthlySavingsUSD = cost - nxt*HoursPerMonth
-		f.Actions = []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Change the machine tier (causes a short restart)",
-			Command:     fmt.Sprintf("gcloud sql instances patch %s --project %s --tier=%s", shellQuote(name), project, rec),
-		}}
-	default:
-		return f, false
-	}
-	return f, true
-}
-
-func (s *GCPScanner) scanDisks(ctx context.Context, cs *compute.Service, project string) ([]WasteFinding, error) {
-	var out []WasteFinding
-	err := cs.Disks.AggregatedList(project).Pages(ctx, func(l *compute.DiskAggregatedList) error {
+func (s *GCPScanner) listDisks(ctx context.Context, project string) ([]*Resource, error) {
+	var out []*Resource
+	err := s.services.compute.Disks.AggregatedList(project).Pages(ctx, func(l *compute.DiskAggregatedList) error {
 		for _, scoped := range l.Items {
 			for _, d := range scoped.Disks {
 				if len(d.Users) > 0 || d.Labels["torqbit-ignore"] == "true" {
 					continue
 				}
-				typ := path.Base(d.Type)
-				cost := float64(d.SizeGb) * gcpDiskGBMonth[typ]
 				zone := path.Base(d.Zone)
 				if zone == "." || zone == "" {
 					zone = path.Base(d.Region)
 				}
-				out = append(out, gcpDiskFinding(project, zone, d.Name, typ, d.SizeGb, d.LastDetachTimestamp, cost))
+				out = append(out, gcpDisk(project, zone, d.Name, path.Base(d.Type), d.SizeGb, d.LastDetachTimestamp).setTags(d.Labels))
 			}
 		}
 		return nil
@@ -310,34 +285,14 @@ func (s *GCPScanner) scanDisks(ctx context.Context, cs *compute.Service, project
 	return out, err
 }
 
-func gcpDiskFinding(project, zone, name, typ string, sizeGB int64, lastDetach string, cost float64) WasteFinding {
-	util := "never attached"
+func gcpDisk(project, zone, name, typ string, sizeGB int64, lastDetach string) *Resource {
+	idle := "never attached"
 	if lastDetach != "" {
-		util = "detached since " + lastDetach[:min(10, len(lastDetach))]
+		idle = "detached since " + lastDetach[:min(10, len(lastDetach))]
 	}
-	return WasteFinding{
-		ID:                "gcp/disk/" + name,
-		Provider:          ProviderGCP,
-		Category:          CategoryOrphanedVolume,
-		Account:           project,
-		Region:            zone,
-		ResourceType:      "PersistentDisk",
-		ResourceID:        name,
-		ResourceName:      name,
-		Current:           fmt.Sprintf("%s %dGB, unattached", typ, sizeGB),
-		Recommended:       "snapshot and delete",
-		Utilization:       util,
-		Reason:            "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
-		MonthlyCostUSD:    cost,
-		MonthlySavingsUSD: cost,
-		Actions: []DownsizeAction{{
-			Kind:        ActionCLI,
-			Description: "Snapshot the disk, then delete it",
-			Command: fmt.Sprintf("gcloud compute snapshots create %[1]s-torqbit-backup --project %[2]s --source-disk %[1]s --source-disk-zone %[3]s && gcloud compute disks delete %[1]s --project %[2]s --zone %[3]s --quiet",
-				shellQuote(name), project, zone),
-			Destructive: true,
-		}},
-	}
+	return &Resource{Kind: KindVolume, Provider: ProviderGCP, Account: project, Region: zone, Type: "PersistentDisk", ID: name, Name: name,
+		MonthlyCostUSD: float64(sizeGB) * gcpDiskGBMonth[typ], findingID: "gcp/disk/" + name,
+		Volume: &VolumeSpec{Size: fmt.Sprintf("%s %dGB", typ, sizeGB), Idle: idle}}
 }
 
 type seriesStat struct {
@@ -357,11 +312,11 @@ func (st seriesStat) percentCPU(maxSample float64) VMCPU {
 
 // series lists hourly-aligned time series and reduces each to average and
 // maximum across points, keyed by a resource or metric label.
-func (s *GCPScanner) series(ctx context.Context, ms *monitoring.Service, project, filter, aligner, label string) (map[string]seriesStat, error) {
+func (s *GCPScanner) series(ctx context.Context, project, filter, aligner, label string) (map[string]seriesStat, error) {
 	end := s.now().UTC()
 	start := end.AddDate(0, 0, -s.lookback)
 	out := map[string]seriesStat{}
-	err := ms.Projects.TimeSeries.List("projects/"+project).
+	err := s.services.monitoring.Projects.TimeSeries.List("projects/"+project).
 		Filter(filter).
 		IntervalStartTime(start.Format(time.RFC3339)).
 		IntervalEndTime(end.Format(time.RFC3339)).

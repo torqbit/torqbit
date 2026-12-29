@@ -23,6 +23,7 @@ import (
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 
 	"github.com/torqbit/torqbit/internal/config"
+	"github.com/torqbit/torqbit/internal/rules"
 )
 
 // ---------------------------------------------------------------------------
@@ -44,11 +45,6 @@ type RightsizeParams struct {
 	MinMemoryMiB    int64
 	// MinReductionPercent ignores changes smaller than this in both dimensions.
 	MinReductionPercent float64
-}
-
-// DefaultRightsizeParams returns production-safe defaults.
-func DefaultRightsizeParams(p K8sPricing) RightsizeParams {
-	return RightsizeParams{Pricing: p, HeadroomPercent: 25, MinCPUMilli: 10, MinMemoryMiB: 32, MinReductionPercent: 10}
 }
 
 // Granularity of recommended values, to keep manifests readable.
@@ -105,106 +101,102 @@ type ContainerSample struct {
 
 type workloadKey struct{ ns, kind, name, container string }
 
-// BuildK8sFindings groups samples per workload container, takes the peak
-// usage across replicas and samples, and emits rightsizing findings.
-func BuildK8sFindings(samples []ContainerSample, p RightsizeParams) []WasteFinding {
-	type agg struct {
-		sample   ContainerSample
-		peak     Resources
-		requests Resources
-		pods     map[string]struct{}
-	}
-	groups := map[workloadKey]*agg{}
-	var order []workloadKey
+// containerResources groups samples into one resource per workload container.
+func containerResources(samples []ContainerSample) []*Resource {
+	groups := map[workloadKey]*Resource{}
+	var out []*Resource
 	for _, s := range samples {
 		k := workloadKey{s.Namespace, s.OwnerKind, s.OwnerName, s.Container}
-		g, ok := groups[k]
+		r, ok := groups[k]
 		if !ok {
-			g = &agg{sample: s, pods: map[string]struct{}{}}
-			groups[k] = g
-			order = append(order, k)
+			kind := strings.ToLower(s.OwnerKind)
+			r = &Resource{Kind: KindContainer, Provider: ProviderK8s, Account: s.Cluster, Namespace: s.Namespace, Type: s.OwnerKind,
+				ID: s.OwnerName + "/" + s.Container, Name: s.OwnerName, shortID: s.OwnerName,
+				findingID:   fmt.Sprintf("k8s/%s/%s/%s/%s", s.Namespace, kind, s.OwnerName, s.Container),
+				displayName: fmt.Sprintf("%s/%s [%s]", kind, s.OwnerName, s.Container)}
+			groups[k] = r
+			out = append(out, r)
 		}
-		g.pods[s.Pod] = struct{}{}
-		g.peak.CPUMilli = max(g.peak.CPUMilli, s.Usage.CPUMilli)
-		g.peak.MemoryMiB = max(g.peak.MemoryMiB, s.Usage.MemoryMiB)
-		g.requests.CPUMilli = max(g.requests.CPUMilli, s.Requests.CPUMilli)
-		g.requests.MemoryMiB = max(g.requests.MemoryMiB, s.Requests.MemoryMiB)
-		g.sample.HasHPA = g.sample.HasHPA || s.HasHPA
+		r.Containers = append(r.Containers, s)
 	}
+	return out
+}
 
+// evalContainers takes the peak usage of each workload container across
+// replicas and samples, and recommends lower requests.
+func evalContainers(e *Engine, rule *rules.Rule, rs []*Resource) []WasteFinding {
+	p := RightsizeParams{Pricing: e.k8sPrice, HeadroomPercent: rule.Param("headroom_pct"), MinReductionPercent: rule.Param("min_reduction_pct"),
+		MinCPUMilli: int64(rule.Param("min_cpu_millicores")), MinMemoryMiB: int64(rule.Param("min_memory_mib"))}
 	var out []WasteFinding
-	for _, k := range order {
-		g := groups[k]
-		cur := g.requests
+	for _, r := range rs {
+		if len(r.Containers) == 0 {
+			continue
+		}
+		s := r.Containers[0]
+		var peak, cur Resources
+		pods := map[string]struct{}{}
+		for _, c := range r.Containers {
+			pods[c.Pod] = struct{}{}
+			peak.CPUMilli = max(peak.CPUMilli, c.Usage.CPUMilli)
+			peak.MemoryMiB = max(peak.MemoryMiB, c.Usage.MemoryMiB)
+			cur.CPUMilli = max(cur.CPUMilli, c.Requests.CPUMilli)
+			cur.MemoryMiB = max(cur.MemoryMiB, c.Requests.MemoryMiB)
+			s.HasHPA = s.HasHPA || c.HasHPA
+		}
+		replicas := len(pods)
+		curCost := MonthlyCost(cur, p.Pricing) * float64(replicas)
+		r.MonthlyCostUSD = curCost
+		if r.NoData {
+			continue
+		}
+		r.Metrics = map[string]float64{
+			"replicas":          float64(replicas),
+			"peak_cpu_milli":    float64(peak.CPUMilli),
+			"peak_memory_mib":   float64(peak.MemoryMiB),
+			"request_cpu_milli": float64(cur.CPUMilli),
+			"request_mem_mib":   float64(cur.MemoryMiB),
+		}
 		if cur.CPUMilli == 0 && cur.MemoryMiB == 0 {
 			continue // BestEffort pods reserve nothing
 		}
-		rec := RecommendRequests(cur, g.peak, p)
+		rec := RecommendRequests(cur, peak, p)
 		if reductionPct(cur.CPUMilli, rec.CPUMilli) < p.MinReductionPercent &&
 			reductionPct(cur.MemoryMiB, rec.MemoryMiB) < p.MinReductionPercent {
 			continue
 		}
-		replicas := len(g.pods)
-		curCost := MonthlyCost(cur, p.Pricing) * float64(replicas)
 		saving := curCost - MonthlyCost(rec, p.Pricing)*float64(replicas)
 		if saving <= 0 {
 			continue
 		}
-		s := g.sample
 		reason := fmt.Sprintf("Peak usage across %d replica(s) plus %.0f%% headroom is well below requests.", replicas, p.HeadroomPercent)
 		if s.HasHPA {
 			reason += " An HPA scales this workload: utilization targets are relative to requests, so lowering requests raises reported utilization and may add replicas; adjust the HPA target with this change."
 		}
-		f := WasteFinding{
-			ID:                fmt.Sprintf("k8s/%s/%s/%s/%s", s.Namespace, strings.ToLower(s.OwnerKind), s.OwnerName, s.Container),
-			Provider:          ProviderK8s,
-			Category:          CategoryPodRightsizing,
-			Account:           s.Cluster,
-			Namespace:         s.Namespace,
-			ResourceType:      s.OwnerKind,
-			ResourceID:        s.OwnerName,
-			ResourceName:      fmt.Sprintf("%s/%s [%s]", strings.ToLower(s.OwnerKind), s.OwnerName, s.Container),
-			Current:           fmt.Sprintf("cpu %s, mem %s", FormatCPU(cur.CPUMilli), FormatMem(cur.MemoryMiB)),
-			Recommended:       fmt.Sprintf("cpu %s, mem %s", FormatCPU(rec.CPUMilli), FormatMem(rec.MemoryMiB)),
-			Utilization:       fmt.Sprintf("cpu %s / mem %s peak", pct(g.peak.CPUMilli, cur.CPUMilli), pct(g.peak.MemoryMiB, cur.MemoryMiB)),
-			Reason:            reason,
-			MonthlyCostUSD:    curCost,
-			MonthlySavingsUSD: saving,
-			Metrics: map[string]float64{
-				"replicas":          float64(replicas),
-				"peak_cpu_milli":    float64(g.peak.CPUMilli),
-				"peak_memory_mib":   float64(g.peak.MemoryMiB),
-				"request_cpu_milli": float64(cur.CPUMilli),
-				"request_mem_mib":   float64(cur.MemoryMiB),
-			},
-		}
-		f.Actions = k8sActions(s, cur, rec)
+		f := newFinding(r, CategoryPodRightsizing)
+		f.Current = fmt.Sprintf("cpu %s, mem %s", FormatCPU(cur.CPUMilli), FormatMem(cur.MemoryMiB))
+		f.Recommended = fmt.Sprintf("cpu %s, mem %s", FormatCPU(rec.CPUMilli), FormatMem(rec.MemoryMiB))
+		f.Utilization = fmt.Sprintf("cpu %s / mem %s peak", pct(peak.CPUMilli, cur.CPUMilli), pct(peak.MemoryMiB, cur.MemoryMiB))
+		f.Reason, f.MonthlyCostUSD, f.MonthlySavingsUSD = reason, curCost, saving
+		f.Actions = e.containerFix(rule, s, cur, rec)
 		out = append(out, f)
 	}
 	return out
 }
 
-func k8sActions(s ContainerSample, cur, rec Resources) []DownsizeAction {
+func (e *Engine) containerFix(rule *rules.Rule, s ContainerSample, cur, rec Resources) []DownsizeAction {
+	vars := map[string]string{"namespace": s.Namespace, "kind": strings.ToLower(s.OwnerKind), "owner_kind": s.OwnerKind, "name": s.OwnerName,
+		"pod": s.Pod, "container": s.Container, "cpu": FormatCPU(rec.CPUMilli), "memory": FormatMem(rec.MemoryMiB)}
 	switch s.OwnerKind {
 	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet":
 	default:
-		return []DownsizeAction{{
-			Kind:        ActionConfig,
-			Description: fmt.Sprintf("Update the %s that owns pod %s to request cpu=%s memory=%s", s.OwnerKind, s.Pod, FormatCPU(rec.CPUMilli), FormatMem(rec.MemoryMiB)),
-		}}
+		return e.fix(rule, "unmanaged", vars)
 	}
-	cmd := fmt.Sprintf("kubectl -n %s set resources %s/%s -c %s --requests=cpu=%s,memory=%s",
-		shellQuote(s.Namespace), strings.ToLower(s.OwnerKind), shellQuote(s.OwnerName), shellQuote(s.Container),
-		FormatCPU(rec.CPUMilli), FormatMem(rec.MemoryMiB))
-	return []DownsizeAction{{
-		Kind:        ActionK8sPatch,
-		Description: fmt.Sprintf("Lower %s requests on %s/%s", s.Container, strings.ToLower(s.OwnerKind), s.OwnerName),
-		Command:     cmd,
-		Patch: &K8sPatch{
-			Namespace: s.Namespace, Kind: s.OwnerKind, Name: s.OwnerName, Container: s.Container,
-			Current: cur, Recommended: rec,
-		},
-	}}
+	actions := e.fix(rule, "workload", vars)
+	for i := range actions {
+		actions[i].Kind = ActionK8sPatch
+		actions[i].Patch = &K8sPatch{Namespace: s.Namespace, Kind: s.OwnerKind, Name: s.OwnerName, Container: s.Container, Current: cur, Recommended: rec}
+	}
+	return actions
 }
 
 func reductionPct(cur, rec int64) float64 {
@@ -251,21 +243,25 @@ type NodeSample struct {
 	Unschedulable bool
 }
 
-// Node consolidation thresholds.
-const (
-	nodeLowRequestPct = 30.0
-	nodeLowUsagePct   = 30.0
-	// nodeTargetFill caps how full the remaining nodes may get (requests).
-	nodeTargetFill = 0.80
-)
+func nodeResource(n NodeSample) *Resource {
+	return &Resource{Kind: KindNode, Provider: ProviderK8s, Account: n.Cluster, Region: n.Zone, Type: "Node", ID: n.Name, Name: n.Name,
+		findingID: "k8s/node/" + n.Name, Node: &n}
+}
 
-// FindNodeConsolidation finds nodes whose pods fit on the remaining nodes.
-// It removes nodes greedily (emptiest first) while the rest of the cluster
-// stays below nodeTargetFill of allocatable in both CPU and memory.
-func FindNodeConsolidation(nodes []NodeSample, p K8sPricing) []WasteFinding {
+// evalNodes finds nodes whose pods fit on the remaining nodes. It removes
+// nodes greedily (emptiest first) while the rest of the cluster stays below
+// the target fill of allocatable in both CPU and memory.
+func evalNodes(e *Engine, rule *rules.Rule, rs []*Resource) []WasteFinding {
+	lowRequest, lowUsage, targetFill := rule.Param("low_request_pct"), rule.Param("low_usage_pct"), rule.Param("target_fill_pct")/100
+	byName := map[string]*Resource{}
 	var candidates []NodeSample
-	pool := make([]NodeSample, 0, len(nodes))
-	for _, n := range nodes {
+	pool := make([]NodeSample, 0, len(rs))
+	for _, r := range rs {
+		n := *r.Node
+		if r.NoData {
+			return nil // the capacity of the pool is not known
+		}
+		byName[n.Name] = r
 		if n.ControlPlane || n.Unschedulable || n.Allocatable.CPUMilli == 0 || n.Allocatable.MemoryMiB == 0 {
 			continue
 		}
@@ -274,7 +270,8 @@ func FindNodeConsolidation(nodes []NodeSample, p K8sPricing) []WasteFinding {
 		reqMem := float64(n.Requested.MemoryMiB) / float64(n.Allocatable.MemoryMiB) * 100
 		useCPU := float64(n.Usage.CPUMilli) / float64(n.Allocatable.CPUMilli) * 100
 		useMem := float64(n.Usage.MemoryMiB) / float64(n.Allocatable.MemoryMiB) * 100
-		if reqCPU < nodeLowRequestPct && reqMem < nodeLowRequestPct && useCPU < nodeLowUsagePct && useMem < nodeLowUsagePct {
+		r.Metrics = map[string]float64{"request_cpu_pct": reqCPU, "request_mem_pct": reqMem, "usage_cpu_pct": useCPU, "usage_mem_pct": useMem}
+		if reqCPU < lowRequest && reqMem < lowRequest && useCPU < lowUsage && useMem < lowUsage {
 			candidates = append(candidates, n)
 		}
 	}
@@ -303,8 +300,8 @@ func FindNodeConsolidation(nodes []NodeSample, p K8sPricing) []WasteFinding {
 				continue
 			}
 			remaining++
-			spareCPU += int64(float64(n.Allocatable.CPUMilli)*nodeTargetFill) - n.Requested.CPUMilli
-			spareMem += int64(float64(n.Allocatable.MemoryMiB)*nodeTargetFill) - n.Requested.MemoryMiB
+			spareCPU += int64(float64(n.Allocatable.CPUMilli)*targetFill) - n.Requested.CPUMilli
+			spareMem += int64(float64(n.Allocatable.MemoryMiB)*targetFill) - n.Requested.MemoryMiB
 		}
 		spareCPU -= movedCPU
 		spareMem -= movedMem
@@ -314,34 +311,22 @@ func FindNodeConsolidation(nodes []NodeSample, p K8sPricing) []WasteFinding {
 		removed[c.Name] = true
 		movedCPU += c.Requested.CPUMilli
 		movedMem += c.Requested.MemoryMiB
-		cost := MonthlyCost(c.Allocatable, p)
 		it := c.InstanceType
 		if it == "" {
 			it = "node"
 		}
-		out = append(out, WasteFinding{
-			ID:           "k8s/node/" + c.Name,
-			Provider:     ProviderK8s,
-			Category:     CategoryNodeIdle,
-			Account:      c.Cluster,
-			Region:       c.Zone,
-			ResourceType: "Node",
-			ResourceID:   c.Name,
-			ResourceName: c.Name,
-			Current:      fmt.Sprintf("%s (%s cpu, %s mem)", it, FormatCPU(c.Allocatable.CPUMilli), FormatMem(c.Allocatable.MemoryMiB)),
-			Recommended:  "drain and remove",
-			Utilization: fmt.Sprintf("requests cpu %s / mem %s, usage cpu %s / mem %s",
-				pct(c.Requested.CPUMilli, c.Allocatable.CPUMilli), pct(c.Requested.MemoryMiB, c.Allocatable.MemoryMiB),
-				pct(c.Usage.CPUMilli, c.Allocatable.CPUMilli), pct(c.Usage.MemoryMiB, c.Allocatable.MemoryMiB)),
-			Reason:            fmt.Sprintf("Its pods fit on the remaining nodes while keeping them under %.0f%% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.", nodeTargetFill*100),
-			MonthlyCostUSD:    cost,
-			MonthlySavingsUSD: cost,
-			Actions: []DownsizeAction{{
-				Kind:        ActionCLI,
-				Description: "Cordon and drain the node, then remove it from its node pool",
-				Command:     fmt.Sprintf("kubectl cordon %s && kubectl drain %s --ignore-daemonsets --delete-emptydir-data --timeout=10m", shellQuote(c.Name), shellQuote(c.Name)),
-			}},
-		})
+		r := byName[c.Name]
+		f := newFinding(r, CategoryNodeIdle)
+		f.Metrics = nil // the utilization text covers them
+		f.Current = fmt.Sprintf("%s (%s cpu, %s mem)", it, FormatCPU(c.Allocatable.CPUMilli), FormatMem(c.Allocatable.MemoryMiB))
+		f.Recommended = "drain and remove"
+		f.Utilization = fmt.Sprintf("requests cpu %s / mem %s, usage cpu %s / mem %s",
+			pct(c.Requested.CPUMilli, c.Allocatable.CPUMilli), pct(c.Requested.MemoryMiB, c.Allocatable.MemoryMiB),
+			pct(c.Usage.CPUMilli, c.Allocatable.CPUMilli), pct(c.Usage.MemoryMiB, c.Allocatable.MemoryMiB))
+		f.Reason = fmt.Sprintf("Its pods fit on the remaining nodes while keeping them under %.0f%% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.", targetFill*100)
+		f.MonthlyCostUSD, f.MonthlySavingsUSD = r.MonthlyCostUSD, r.MonthlyCostUSD
+		f.Actions = e.fix(rule, "drain", map[string]string{"name": c.Name})
+		out = append(out, f)
 	}
 	return out
 }
@@ -353,9 +338,8 @@ func FindNodeConsolidation(nodes []NodeSample, p K8sPricing) []WasteFinding {
 // K8sScanner reads pods, workloads, nodes and metrics.k8s.io. It needs only
 // get/list on those resources (see deploy/helm ClusterRole).
 type K8sScanner struct {
-	cfg    config.K8sAuditConfig
-	params RightsizeParams
-	log    *slog.Logger
+	cfg config.K8sAuditConfig
+	log *slog.Logger
 
 	initOnce  sync.Once
 	initErr   error
@@ -373,33 +357,18 @@ type peakEntry struct {
 	memAt time.Time
 }
 
-// NewK8sScanner builds a scanner. Clients are created lazily on first Scan.
-func NewK8sScanner(cfg config.K8sAuditConfig, p K8sPricing, log *slog.Logger) *K8sScanner {
-	params := DefaultRightsizeParams(p)
-	params.HeadroomPercent = cfg.HeadroomPercent
-	if cfg.MinCPUMillicores > 0 {
-		params.MinCPUMilli = cfg.MinCPUMillicores
-	}
-	if cfg.MinMemoryMiB > 0 {
-		params.MinMemoryMiB = cfg.MinMemoryMiB
-	}
+// NewK8sScanner builds a collector. Clients are created lazily on first use.
+func NewK8sScanner(cfg config.K8sAuditConfig, log *slog.Logger) *K8sScanner {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &K8sScanner{cfg: cfg, params: params, log: log, peaks: map[string]peakEntry{}, retention: 24 * time.Hour}
+	return &K8sScanner{cfg: cfg, log: log, peaks: map[string]peakEntry{}, retention: 24 * time.Hour}
 }
 
-// NewK8sScannerWithClients injects clients (tests, embedding).
-func NewK8sScannerWithClients(cfg config.K8sAuditConfig, p K8sPricing, client kubernetes.Interface, mc metricsclient.Interface, cluster string) *K8sScanner {
-	s := NewK8sScanner(cfg, p, nil)
-	s.initOnce.Do(func() { s.client, s.metrics, s.cluster = client, mc, cluster })
-	return s
-}
-
-// Name implements Scanner.
+// Name implements Collector.
 func (s *K8sScanner) Name() Provider { return ProviderK8s }
 
-// Detect implements Scanner.
+// Detect implements Collector.
 func (s *K8sScanner) Detect() (bool, string) {
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 		return true, "in-cluster"
@@ -473,8 +442,8 @@ func (s *K8sScanner) namespaceAllowed(ns string) bool {
 	return !slices.Contains(s.cfg.ExcludeNamespaces, ns)
 }
 
-// Scan implements Scanner.
-func (s *K8sScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
+// Discover implements Collector.
+func (s *K8sScanner) Discover(ctx context.Context) (*Inventory, error) {
 	if err := s.init(); err != nil {
 		return nil, err
 	}
@@ -488,28 +457,8 @@ func (s *K8sScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
 	}
 	hpas := s.hpaTargets(ctx)
 
-	samples := s.cfg.Samples
-	if samples < 1 {
-		samples = 1
-	}
-	usage := map[string]Resources{} // ns/pod/container -> peak this scan
-	for i := 0; i < samples; i++ {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(s.cfg.SampleInterval):
-			}
-		}
-		pm, err := s.metrics.MetricsV1beta1().PodMetricses("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("metrics.k8s.io unavailable (is metrics-server installed?): %w", err)
-		}
-		mergePodMetrics(usage, pm.Items)
-	}
-	usage = s.applyRollingPeaks(usage)
-
 	var cs []ContainerSample
+	podLabels := map[string]map[string]string{}
 	podsByNode := map[string][]*corev1.Pod{}
 	for i := range pods {
 		pod := &pods[i]
@@ -524,27 +473,85 @@ func (s *K8sScanner) Scan(ctx context.Context) ([]WasteFinding, error) {
 		if !ok {
 			continue
 		}
+		podLabels[pod.Namespace+"/"+pod.Name] = pod.Labels
 		for _, c := range pod.Spec.Containers {
-			u, seen := usage[pod.Namespace+"/"+pod.Name+"/"+c.Name]
-			if !seen {
-				continue // no metrics yet (pod just started)
-			}
 			cs = append(cs, ContainerSample{
 				Cluster: s.cluster, Namespace: pod.Namespace, OwnerKind: kind, OwnerName: name,
 				Pod: pod.Name, Container: c.Name,
 				Requests: requestsOf(c.Resources.Requests),
-				Usage:    u,
 				HasHPA:   hpas[pod.Namespace+"/"+kind+"/"+name],
 			})
 		}
 	}
-	findings := BuildK8sFindings(cs, s.params)
-
-	nodeFindings, err := s.scanNodes(ctx, podsByNode)
+	inv := &Inventory{}
+	inv.add(Scope{Account: s.cluster, Kind: KindContainer, Namespaces: s.cfg.Namespaces, ExcludeNamespaces: s.cfg.ExcludeNamespaces}, containerResources(cs))
+	for _, r := range inv.Resources {
+		r.NoData = true
+		r.setTags(podLabels[r.Namespace+"/"+r.Containers[0].Pod])
+	}
+	nodes, err := s.listNodes(ctx, podsByNode)
 	if err != nil {
 		s.log.Warn("node consolidation analysis skipped", "err", err)
+		return inv, nil
 	}
-	return append(findings, nodeFindings...), nil
+	inv.add(Scope{Account: s.cluster, Kind: KindNode}, nodes)
+	return inv, nil
+}
+
+// Metrics implements Collector.
+func (s *K8sScanner) Metrics(ctx context.Context, rs []*Resource) error {
+	samples := max(s.cfg.Samples, 1)
+	usage := map[string]Resources{} // ns/pod/container -> peak this scan
+	for i := 0; i < samples; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.cfg.SampleInterval):
+			}
+		}
+		pm, err := s.metrics.MetricsV1beta1().PodMetricses("").List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return fmt.Errorf("metrics.k8s.io unavailable (is metrics-server installed?): %w", err)
+		}
+		mergePodMetrics(usage, pm.Items)
+	}
+	usage = s.applyRollingPeaks(usage)
+
+	var nodes []*Resource
+	for _, r := range rs {
+		if r.Kind == KindNode {
+			nodes = append(nodes, r)
+			continue
+		}
+		// Pods that just started have no metrics yet; judge the others.
+		var measured []ContainerSample
+		for _, c := range r.Containers {
+			if u, seen := usage[c.Namespace+"/"+c.Pod+"/"+c.Container]; seen {
+				c.Usage = u
+				measured = append(measured, c)
+			}
+		}
+		if len(measured) > 0 {
+			r.Containers, r.NoData = measured, false
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	nm, err := s.metrics.MetricsV1beta1().NodeMetricses().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		s.log.Warn("node consolidation analysis skipped", "err", err)
+		return nil
+	}
+	nodeUsage := map[string]Resources{}
+	for _, m := range nm.Items {
+		nodeUsage[m.Name] = Resources{CPUMilli: m.Usage.Cpu().MilliValue(), MemoryMiB: bytesToMiB(m.Usage.Memory().Value())}
+	}
+	for _, r := range nodes {
+		r.Node.Usage, r.NoData = nodeUsage[r.ID], false
+	}
+	return nil
 }
 
 func (s *K8sScanner) listPods(ctx context.Context) ([]corev1.Pod, error) {
@@ -669,20 +676,15 @@ func (s *K8sScanner) applyRollingPeaks(now map[string]Resources) map[string]Reso
 	return now
 }
 
-func (s *K8sScanner) scanNodes(ctx context.Context, podsByNode map[string][]*corev1.Pod) ([]WasteFinding, error) {
+func (s *K8sScanner) listNodes(ctx context.Context, podsByNode map[string][]*corev1.Pod) ([]*Resource, error) {
 	nodes, err := s.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	nm, err := s.metrics.MetricsV1beta1().NodeMetricses().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	if len(nodes.Items) == 0 {
+		return nil, errors.New("no nodes visible")
 	}
-	usage := map[string]Resources{}
-	for _, m := range nm.Items {
-		usage[m.Name] = Resources{CPUMilli: m.Usage.Cpu().MilliValue(), MemoryMiB: bytesToMiB(m.Usage.Memory().Value())}
-	}
-	var samples []NodeSample
+	var out []*Resource
 	for _, n := range nodes.Items {
 		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
 		_, master := n.Labels["node-role.kubernetes.io/master"]
@@ -692,7 +694,6 @@ func (s *K8sScanner) scanNodes(ctx context.Context, podsByNode map[string][]*cor
 			InstanceType:  n.Labels["node.kubernetes.io/instance-type"],
 			Zone:          n.Labels["topology.kubernetes.io/zone"],
 			Allocatable:   requestsOf(n.Status.Allocatable),
-			Usage:         usage[n.Name],
 			ControlPlane:  cp || master,
 			Unschedulable: n.Spec.Unschedulable,
 		}
@@ -703,10 +704,9 @@ func (s *K8sScanner) scanNodes(ctx context.Context, podsByNode map[string][]*cor
 				ns.Requested.MemoryMiB += r.MemoryMiB
 			}
 		}
-		samples = append(samples, ns)
+		r := nodeResource(ns).setTags(n.Labels)
+		r.NoData = true
+		out = append(out, r)
 	}
-	if len(samples) == 0 {
-		return nil, errors.New("no nodes visible")
-	}
-	return FindNodeConsolidation(samples, s.params.Pricing), nil
+	return out, nil
 }

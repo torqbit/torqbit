@@ -57,7 +57,7 @@ func TestVMSteps(t *testing.T) {
 		{VMCPU{Avg: 1, P95Hourly: 2, MaxHourly: 55, Max1m: 99}, 0},  // one hour would saturate
 	}
 	for _, c := range cases {
-		if got := vmSteps(c.cpu); got != c.want {
+		if got := defaultVMSteps(c.cpu); got != c.want {
 			t.Errorf("vmSteps(%+v) = %d, want %d", c.cpu, got, c.want)
 		}
 	}

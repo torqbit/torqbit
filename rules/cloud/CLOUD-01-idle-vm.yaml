@@ -1,0 +1,40 @@
+id: CLOUD-01
+area: cloud
+severity: auto # from the estimated saving: low < $50, medium < $500, high
+title: Idle virtual machine
+description: >-
+  The VM is much larger than its workload needs. Sizing uses hourly averages,
+  so short spikes during boots, patching or cron jobs are ignored.
+evaluator: vm-idle
+trigger:
+  text: >-
+    Average CPU below {{.avg_cpu_below_pct}}% over {{.lookback_days}} days.
+    One size smaller if the 95th-percentile hour is under {{.one_step_p95_below_pct}}% and the busiest hour under {{.one_step_busiest_below_pct}}%.
+    Two sizes if the average is also under {{.two_step_avg_below_pct}}%, the 95th-percentile hour under {{.two_step_p95_below_pct}}% and the busiest hour under {{.two_step_busiest_below_pct}}%.
+  params:
+    avg_cpu_below_pct: 5 # audit.vm_idle_cpu_percent
+    one_step_p95_below_pct: 30
+    one_step_busiest_below_pct: 50
+    two_step_avg_below_pct: 2
+    two_step_p95_below_pct: 15
+    two_step_busiest_below_pct: 25
+savings: On-demand list price of the current size minus the recommended size, over 730 hours.
+fixes:
+  aws:
+    action: Resize {{.id}} from {{.current}} to {{.recommended}} (requires a stop/start)
+    command: |-
+      aws ec2 stop-instances --region {{.region}} --instance-ids {{.id}} && aws ec2 wait instance-stopped --region {{.region}} --instance-ids {{.id}} && aws ec2 modify-instance-attribute --region {{.region}} --instance-id {{.id}} --instance-type '{"Value": "{{.recommended}}"}' && aws ec2 start-instances --region {{.region}} --instance-ids {{.id}}
+  gcp:
+    action: Resize {{.id}} from {{.current}} to {{.recommended}} (requires a stop/start)
+    command: |-
+      gcloud compute instances stop {{quote .name}} --project {{.account}} --zone {{.region}} && gcloud compute instances set-machine-type {{quote .name}} --project {{.account}} --zone {{.region}} --machine-type {{.recommended}} && gcloud compute instances start {{quote .name}} --project {{.account}} --zone {{.region}}
+  azure:
+    action: Resize {{.name}} from {{.current}} to {{.recommended}} (the VM restarts; deallocate first if the size is unavailable on its host)
+    command: |-
+      az vm resize --subscription {{.account}} -g {{quote .group}} -n {{quote .name}} --size {{.recommended}}
+  do:
+    action: Resize {{.id}} from {{.current}} to {{.recommended}} (requires a stop/start)
+    command: |-
+      doctl compute droplet-action power-off {{.id}} --wait && doctl compute droplet-action resize {{.id}} --size {{.recommended}} --wait && doctl compute droplet-action power-on {{.id}} --wait
+  do-recreate: # the disk cannot shrink in place
+    action: Snapshot droplet {{.id}} and create a new {{.recommended}} droplet from the snapshot
