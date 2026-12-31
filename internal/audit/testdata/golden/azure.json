@@ -15,6 +15,10 @@
   "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
   "monthly_cost_usd": 33.792,
   "monthly_savings_usd": 33.792,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 256
+  },
   "actions": [
    {
     "kind": "cli",

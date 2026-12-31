@@ -42,7 +42,7 @@ func TestAuditDemoPatchesToDir(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	if !strings.Contains(out, "==> remediation.sh <==") || !strings.Contains(out, "+++ b/k8s/") {
+	if !strings.Contains(out, "==> remediation.sh <==") || !strings.Contains(out, "aws ec2 ") {
 		t.Fatal("patches not printed")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "remediation.sh")); err != nil {

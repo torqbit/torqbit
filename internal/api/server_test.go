@@ -57,7 +57,7 @@ func setup(t *testing.T, access ext.Access) *fixture {
 	}
 	t.Cleanup(func() { db.Close() })
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine, err := audit.NewEngine(audit.EngineOptions{K8sPricing: audit.K8sPricing{VCPUHourUSD: 0.04, GiBHourUSD: 0.004}, Logger: quiet})
+	engine, err := audit.NewEngine(audit.EngineOptions{Logger: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,16 +254,16 @@ func TestFindings(t *testing.T) {
 	f.login()
 	var l FindingList
 	f.want(f.do("GET", "/findings", ""), 200, &l)
-	if l.Total != 33 || len(l.Findings) != 33 || l.TotalSavingMonth <= 0 {
+	if l.Total != 22 || len(l.Findings) != 22 || l.TotalSavingMonth <= 0 {
 		t.Fatalf("%d of %d findings, saving %v", len(l.Findings), l.Total, l.TotalSavingMonth)
 	}
 	all := l
 	f.want(f.do("GET", "/findings?limit=2&offset=1", ""), 200, &l)
-	if l.Total != 33 || l.TotalSavingMonth != all.TotalSavingMonth || len(l.Findings) != 2 || l.Findings[0].Id != all.Findings[1].Id {
+	if l.Total != 22 || l.TotalSavingMonth != all.TotalSavingMonth || len(l.Findings) != 2 || l.Findings[0].Id != all.Findings[1].Id {
 		t.Errorf("page: %+v", l)
 	}
 	sum := 0
-	for _, area := range []string{"cloud", "k8s", "ai"} {
+	for _, area := range []string{"cloud", "ai"} {
 		f.want(f.do("GET", "/findings?area="+area, ""), 200, &l)
 		for _, x := range l.Findings {
 			if x.Area != area {
@@ -272,7 +272,7 @@ func TestFindings(t *testing.T) {
 		}
 		sum += l.Total
 	}
-	if sum != 33 {
+	if sum != 22 {
 		t.Errorf("areas add up to %d", sum)
 	}
 	f.want(f.do("GET", "/findings?rule=CLOUD-02&severity=low&status=open", ""), 200, &l)
@@ -305,7 +305,7 @@ func TestFindings(t *testing.T) {
 		t.Errorf("%+v", x)
 	}
 	f.want(f.do("GET", "/findings", ""), 200, &l)
-	if l.Total != 32 {
+	if l.Total != 21 {
 		t.Errorf("%d open after snoozing", l.Total)
 	}
 	f.want(f.do("POST", "/findings/"+id+"/mute", ""), 200, &x)
@@ -342,7 +342,7 @@ func TestResourcesAndSources(t *testing.T) {
 		t.Errorf("filtered by source: %+v", l)
 	}
 	f.want(f.do("GET", "/resources?flagged=true&limit=500", ""), 200, &l)
-	if l.Total != 33 || l.Total >= all.Total {
+	if l.Total != 22 || l.Total >= all.Total {
 		t.Errorf("%d flagged of %d", l.Total, all.Total)
 	}
 
@@ -355,7 +355,7 @@ func TestResourcesAndSources(t *testing.T) {
 		}
 		resources, open = resources+x.Resources, open+x.OpenFindings
 	}
-	if len(s.Sources) != 6 || resources != all.Total || open != 33 {
+	if len(s.Sources) != 4 || resources != all.Total || open != 22 {
 		t.Errorf("%d sources, %d of %d resources, %d findings", len(s.Sources), resources, all.Total, open)
 	}
 }
@@ -372,11 +372,11 @@ func TestRuleSwitch(t *testing.T) {
 	before := count("rule=CLOUD-01")
 	var rl RuleList
 	f.want(f.do("GET", "/rules", ""), 200, &rl)
-	if len(rl.Rules) != 10 {
+	if len(rl.Rules) != 6 {
 		t.Errorf("%d rules", len(rl.Rules))
 	}
 	// The command-line demo data has nothing for the sources that need setup.
-	noData := map[string]bool{"AI-01": true, "AI-03": true, "AI-04": true, "CI-01": true}
+	noData := map[string]bool{"AI-01": true, "AI-03": true, "AI-04": true}
 	for _, r := range rl.Rules {
 		if !r.Enabled || (r.OpenFindings == 0) != noData[r.Id] || r.Trigger == "" || strings.Contains(r.Trigger, "{{") {
 			t.Errorf("%+v", r)

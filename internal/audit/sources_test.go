@@ -78,6 +78,13 @@ func wantLines(t *testing.T, got []string, want ...string) {
 
 func near(a, b float64) bool { return math.Abs(a-b) < 0.01 }
 
+func approx(t *testing.T, name string, got, want float64) {
+	t.Helper()
+	if !near(got, want) {
+		t.Fatalf("%s = %.4f, want %.4f", name, got, want)
+	}
+}
+
 var recordedAt = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 
 // --- LiteLLM -----------------------------------------------------------------
@@ -217,131 +224,9 @@ func TestVLLM(t *testing.T) {
 }
 
 func TestVLLMOtherServer(t *testing.T) {
-	url := replay(t, "trivy", "", map[string]string{"/metrics": "clean.json"})
+	url := replay(t, "litellm", "", map[string]string{"/metrics": "tags.json"})
 	if _, err := NewVLLMCollector(config.AuditConfig{VLLM: config.VLLMAuditConfig{Endpoints: []string{url}}}).Discover(t.Context()); err == nil {
 		t.Error("a server without vLLM metrics was accepted")
-	}
-}
-
-// --- GitHub Actions ------------------------------------------------------------
-
-func github(t *testing.T, override map[string]string) (*Inventory, error) {
-	files := map[string]string{"/repos/acme/shop": "repo.json", "/repos/acme/shop/actions/runs": "runs.json"}
-	for _, id := range []string{"101", "102", "103", "104", "105"} {
-		files["/repos/acme/shop/actions/runs/"+id+"/jobs"] = "jobs-" + id + ".json"
-	}
-	for k, v := range override {
-		files[k] = v
-	}
-	server := strings.TrimPrefix(replay(t, "github", "ghp", files), "http://")
-	c := NewGitHubCollector(config.AuditConfig{GitHub: config.GitHubAuditConfig{Token: "ghp", Repositories: []string{"acme/shop"}}}, nil)
-	c.now = func() time.Time { return recordedAt }
-	c.client.http.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
-		r = r.Clone(r.Context())
-		r.URL.Scheme, r.URL.Host = "http", server
-		return http.DefaultTransport.RoundTrip(r)
-	})
-	return c.Discover(t.Context())
-}
-
-type roundTripper func(*http.Request) (*http.Response, error)
-
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestGitHubEnterprise(t *testing.T) {
-	c := NewGitHubCollector(config.AuditConfig{GitHub: config.GitHubAuditConfig{URL: "https://ghe.acme.com/api/v3"}}, nil)
-	if got := c.enterpriseHost(); got != "ghe.acme.com" {
-		t.Errorf("host %q", got)
-	}
-	r := ciJob("w/j", "j", CIJobSpec{Host: "ghe.acme.com", Repository: "a/b", FlakyRun: 7, FlakyAttempt: 1}, 0, map[string]float64{"flaky_runs": 3})
-	if cmd := defaultEngine().Evaluate([]*Resource{r})[0].Actions[0].Command; !strings.Contains(cmd, "--repo ghe.acme.com/a/b ") {
-		t.Errorf("fix: %s", cmd)
-	}
-}
-
-func TestGitHub(t *testing.T) {
-	inv, err := github(t, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(inv.Resources) != 4 || len(inv.Scopes) != 1 {
-		t.Errorf("%d jobs, scopes %+v", len(inv.Resources), inv.Scopes)
-	}
-	e2e, unit := byName(t, inv.Resources, KindCIJob, "e2e"), byName(t, inv.Resources, KindCIJob, "unit")
-	// Failures: 10+10+30+10+10 minutes; run 105 never passed, so it is a real failure.
-	if m := e2e.Metrics; m["job_runs"] != 8 || m["job_failures"] != 5 || m["flaky_runs"] != 3 || m["wasted_minutes"] != 60 || m["job_minutes"] != 100 {
-		t.Errorf("e2e %v", m)
-	}
-	if unit.Metrics["job_runs"] != 4 {
-		t.Errorf("a job copied into a later attempt was counted twice: %v", unit.Metrics)
-	}
-	if mac := byName(t, inv.Resources, KindCIJob, "mac"); !near(mac.MonthlyCostUSD, 3*0.062*HoursPerMonth/(14*24)) {
-		t.Errorf("mac costs %v", mac.MonthlyCostUSD)
-	}
-	fs := defaultEngine().Evaluate(inv.Resources)
-	wantLines(t, findings(fs), "CI-01 acme/shop e2e medium $0.78") // 60 min x $0.006, 14 days to a month
-	if len(fs) == 1 && fs[0].Actions[0].Command != "gh run view 104 --repo acme/shop --attempt 1 --log-failed" {
-		t.Errorf("fix: %s", fs[0].Actions[0].Command)
-	}
-}
-
-func TestGitHubIncomplete(t *testing.T) {
-	inv, err := github(t, map[string]string{"/repos/acme/shop/actions/runs/103/jobs": "403"})
-	if err == nil || !strings.Contains(err.Error(), "403") || len(inv.Resources) != 0 || len(inv.Scopes) != 0 {
-		t.Errorf("err %v, inventory %+v", err, inv)
-	}
-}
-
-func TestRunnerPrice(t *testing.T) {
-	for labels, want := range map[string]float64{"ubuntu-latest": 0.006, "ubuntu-24.04": 0.006, "ubuntu-24.04-arm": 0.005, "ubuntu-slim": 0.002, "windows-2025": 0.010,
-		"windows-11-arm": 0.010, "macos-15": 0.062, "macos-latest-xlarge": 0, "ubuntu-24.04-16core": 0, "self-hosted ubuntu-latest": 0, "": 0} {
-		if got := runnerPrice(true, strings.Fields(labels)); got != want {
-			t.Errorf("%s: %v, want %v", labels, got, want)
-		}
-	}
-	if runnerPrice(false, []string{"ubuntu-latest"}) != 0 {
-		t.Error("public repositories are free")
-	}
-}
-
-// --- Trivy -------------------------------------------------------------------
-
-func TestTrivy(t *testing.T) {
-	c := NewTrivyCollector(config.AuditConfig{Trivy: config.TrivyAuditConfig{Reports: "testdata/trivy"}})
-	c.now = func() time.Time { return recordedAt }
-	inv, err := c.Discover(t.Context())
-	if err != nil || len(inv.Resources) != 2 || len(inv.Scopes) != 1 {
-		t.Fatalf("err %v, %+v", err, inv)
-	}
-	m := byName(t, inv.Resources, KindSecurityScan, "acme/api:1").Metrics
-	for k, want := range map[string]float64{"critical": 1, "high": 1, "medium": 0, "low": 1, "fixable": 1, "misconfigurations": 1, "secrets": 1, "report_age_days": 9} {
-		if m[k] != want {
-			t.Errorf("%s = %v, want %v", k, m[k], want)
-		}
-	}
-	for _, r := range inv.Resources {
-		if s := fmt.Sprintf("%+v", *r); strings.Contains(s, "do-not-store-me") {
-			t.Error("the text of a secret was kept")
-		}
-	}
-
-	dir := t.TempDir()
-	raw, err := os.ReadFile("testdata/trivy/clean.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string]string{"good.json": string(raw), "other.json": `{"hello": 1}`, "cut.json": string(raw[:40]), "notes.txt": "x", ".hidden.json": "x"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c.path = dir
-	if inv, err = c.Discover(t.Context()); err == nil || len(inv.Resources) != 1 || len(inv.Scopes) != 0 || strings.Count(err.Error(), "not a Trivy report") != 2 {
-		t.Errorf("err %v, %+v", err, inv)
-	}
-	c.path = filepath.Join(dir, "missing")
-	if _, err = c.Discover(t.Context()); err == nil {
-		t.Error("a missing directory was accepted")
 	}
 }
 
@@ -359,7 +244,5 @@ func TestAdvisoryFindingsIgnoreMinimumSaving(t *testing.T) {
 		"AI-03 key ci-shared medium $0.00",
 		"AI-03 key notebooks medium $0.00",
 		"AI-04 key dev-emeka medium $0.00",
-		"CI-01 acme/ios-app ui-tests medium $37.99",
-		"CI-01 acme/shop e2e (chromium) medium $14.08",
 	)
 }

@@ -39,6 +39,6 @@ LABEL org.opencontainers.image.title="torqbit" \
 COPY --from=build /out/torqbit /usr/local/bin/torqbit
 COPY quotas.yaml /etc/torqbit/quotas.yaml
 USER 65532:65532
-EXPOSE 8080 8081 9090
+EXPOSE 8081 9090
 ENTRYPOINT ["/usr/local/bin/torqbit"]
 CMD ["serve", "--config", "/etc/torqbit/quotas.yaml"]

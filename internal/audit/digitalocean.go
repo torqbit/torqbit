@@ -186,7 +186,7 @@ func (s *DOScanner) listDroplets(ctx context.Context, c *godo.Client, account st
 	var out []*Resource
 	for _, d := range droplets {
 		if d.Status != "active" || d.Size == nil || hasTag(d.Tags, "torqbit-ignore") || hasTag(d.Tags, "k8s") {
-			continue // DOKS nodes are covered by the Kubernetes scanner
+			continue // DOKS nodes are sized by their node pool
 		}
 		if t, err := time.Parse(time.RFC3339, d.Created); err == nil && t.After(start) {
 			continue
@@ -486,14 +486,18 @@ func (s *DOScanner) listVolumes(ctx context.Context, c *godo.Client, account str
 			return nil, err
 		}
 		for _, v := range vols {
-			if len(v.DropletIDs) > 0 || hasTag(v.Tags, "torqbit-ignore") {
-				continue
-			}
 			region := ""
 			if v.Region != nil {
 				region = v.Region.Slug
 			}
-			out = append(out, doVolume(account, region, v.ID, v.Name, v.SizeGigaBytes, int(time.Since(v.CreatedAt).Hours()/24)).setTags(doTags(v.Tags)))
+			r := doVolume(account, region, v.ID, v.Name, v.SizeGigaBytes, int(time.Since(v.CreatedAt).Hours()/24))
+			if len(v.DropletIDs) > 0 { // every volume is listed; only one without a Droplet is orphaned
+				r.attachedTo(fmt.Sprintf("Droplet %d", v.DropletIDs[0]))
+			}
+			if hasTag(v.Tags, "torqbit-ignore") {
+				r.Skip = "tagged torqbit-ignore"
+			}
+			out = append(out, r.setTags(doTags(v.Tags)))
 		}
 		if resp.Links == nil || resp.Links.IsLastPage() {
 			return out, nil
@@ -508,7 +512,7 @@ func (s *DOScanner) listVolumes(ctx context.Context, c *godo.Client, account str
 
 func doVolume(account, region, id, name string, sizeGB int64, ageDays int) *Resource {
 	return &Resource{Kind: KindVolume, Provider: ProviderDO, Account: account, Region: region, Type: "Volume", ID: id, Name: name,
-		MonthlyCostUSD: float64(sizeGB) * doVolumeGBMonth, findingID: "do/volume/" + id,
+		MonthlyCostUSD: float64(sizeGB) * doVolumeGBMonth, findingID: "do/volume/" + id, Metrics: map[string]float64{"size_gib": float64(sizeGB), "attached": 0},
 		Volume: &VolumeSpec{Size: fmt.Sprintf("%dGB", sizeGB), Idle: fmt.Sprintf("unattached, %dd old", ageDays)}}
 }
 

@@ -15,6 +15,10 @@
   "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
   "monthly_cost_usd": 100,
   "monthly_savings_usd": 100,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 1000
+  },
   "actions": [
    {
     "kind": "cli",
@@ -40,6 +44,10 @@
   "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
   "monthly_cost_usd": 285,
   "monthly_savings_usd": 285,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 200
+  },
   "actions": [
    {
     "kind": "cli",

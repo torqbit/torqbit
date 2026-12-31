@@ -31,7 +31,7 @@ import (
 const azureManagementScope = "https://management.azure.com/.default"
 
 // AzureScanner collects VMs, PostgreSQL / MySQL flexible servers and
-// Azure SQL databases, and unattached managed disks. The built-in Reader
+// Azure SQL databases, managed disks and blob containers. The built-in Reader
 // role (plus Monitoring Reader, which Reader already implies for metrics) is
 // sufficient.
 type AzureScanner struct {
@@ -111,15 +111,27 @@ func (s *AzureScanner) Discover(ctx context.Context) (*Inventory, error) {
 
 // Metrics implements Collector.
 func (s *AzureScanner) Metrics(ctx context.Context, rs []*Resource) error {
-	bySub := map[string][]*Resource{}
+	bySub, blobs := map[string][]*Resource{}, map[string][]*Resource{}
 	for _, r := range rs {
-		if r.Skip == "" && (r.Kind == KindVM || r.Kind == KindDatabase) {
+		switch {
+		case r.Kind == KindBlobContainer:
+			blobs[r.Account] = append(blobs[r.Account], r)
+			if bySub[r.Account] == nil {
+				bySub[r.Account] = []*Resource{}
+			}
+		case r.Skip == "" && (r.Kind == KindVM || r.Kind == KindDatabase):
 			bySub[r.Account] = append(bySub[r.Account], r)
 		}
 	}
 	var errs []error
 	for _, sub := range sortedKeys(bySub) {
 		mc, err := armmonitor.NewMetricsClient(sub, s.cred, s.opts)
+		if err == nil && len(blobs[sub]) > 0 {
+			// Sizes are only shown, so a failure here does not stop the VM and database metrics.
+			if e := s.measureBlobAccounts(ctx, mc, blobs[sub]); e != nil {
+				errs = append(errs, fmt.Errorf("subscription %s: %w", sub, e))
+			}
+		}
 		if err == nil {
 			err = s.forEach(ctx, len(bySub[sub]), func(i int) error {
 				r := bySub[sub][i]
@@ -179,6 +191,7 @@ func (s *AzureScanner) discoverSubscription(ctx context.Context, sub string, inv
 		{"vms", Scope{Account: sub, Kind: KindVM}, s.listVMs},
 		{"disks", Scope{Account: sub, Kind: KindVolume}, s.listDisks},
 		{"databases", Scope{Account: sub, Kind: KindDatabase}, s.listDatabases},
+		{"blob containers", Scope{Account: sub, Kind: KindBlobContainer}, s.listBlobContainers},
 	}
 	var (
 		mu   sync.Mutex
@@ -278,7 +291,7 @@ func (s *AzureScanner) listVMs(ctx context.Context, sub string) ([]*Resource, er
 			case v.Properties.VirtualMachineScaleSet != nil:
 				r.Skip = "scale set member"
 			case azureIsAKSNode(v.Tags):
-				r.Skip = "AKS node: covered by the k8s audit"
+				r.Skip = "AKS node: sized by its node pool"
 			case azureTagTrue(v.Tags, "torqbit-ignore"):
 				r.Skip = "tagged torqbit-ignore=true"
 			case v.Properties.TimeCreated != nil && v.Properties.TimeCreated.After(cutoff):
@@ -337,9 +350,6 @@ func (s *AzureScanner) listDisks(ctx context.Context, sub string) ([]*Resource, 
 			if d.ID == nil || d.Name == nil || d.Properties == nil || d.Properties.DiskState == nil {
 				continue
 			}
-			if string(*d.Properties.DiskState) != "Unattached" || d.ManagedBy != nil || azureTagTrue(d.Tags, "torqbit-ignore") {
-				continue
-			}
 			sku := ""
 			if d.SKU != nil && d.SKU.Name != nil {
 				sku = string(*d.SKU.Name)
@@ -348,11 +358,23 @@ func (s *AzureScanner) listDisks(ctx context.Context, sub string) ([]*Resource, 
 			if d.Properties.DiskSizeGB != nil {
 				size = int64(*d.Properties.DiskSizeGB)
 			}
-			age := 0
-			if t := firstTime(d.Properties.LastOwnershipUpdateTime, d.Properties.TimeCreated); t != nil {
-				age = int(s.now().Sub(*t).Hours() / 24)
+			rg := resourceGroup(*d.ID)
+			var r *Resource
+			// Every disk is listed; only an unattached one can be orphaned.
+			// Reserved and ActiveSAS disks are in use too, by a VM or an export.
+			if string(*d.Properties.DiskState) != "Unattached" || d.ManagedBy != nil {
+				r = azureAttachedDisk(sub, deref(d.Location), rg, *d.Name, *d.ID, sku, size, lastSegment(deref(d.ManagedBy)))
+			} else {
+				age := 0
+				if t := firstTime(d.Properties.LastOwnershipUpdateTime, d.Properties.TimeCreated); t != nil {
+					age = int(s.now().Sub(*t).Hours() / 24)
+				}
+				r = azureDisk(sub, deref(d.Location), rg, *d.Name, *d.ID, sku, size, age)
 			}
-			out = append(out, azureDisk(sub, deref(d.Location), resourceGroup(*d.ID), *d.Name, *d.ID, sku, size, age).setTags(azureTags(d.Tags)))
+			if azureTagTrue(d.Tags, "torqbit-ignore") {
+				r.Skip = "tagged torqbit-ignore=true"
+			}
+			out = append(out, r.setTags(azureTags(d.Tags)))
 		}
 	}
 	return out, nil
@@ -582,6 +604,18 @@ func (s *AzureScanner) forEach(ctx context.Context, n int, fn func(int) error) e
 		errs = append(errs[:5], fmt.Errorf("...and %d more", len(errs)-5))
 	}
 	return errors.Join(errs...)
+}
+
+// lastSegment is the name at the end of an ARM id, or "a VM" when the
+// id is empty, as for a disk reserved by a stopped VM.
+func lastSegment(id string) string {
+	if i := strings.LastIndexByte(id, '/'); i >= 0 && i < len(id)-1 {
+		return id[i+1:]
+	}
+	if id != "" {
+		return id
+	}
+	return "a VM"
 }
 
 func resourceGroup(id string) string {

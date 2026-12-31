@@ -15,9 +15,8 @@ import (
 
 // EngineOptions configures an Engine.
 type EngineOptions struct {
-	Rules        *rules.Set // nil = built-in rules
-	LookbackDays int        // utilization window, for texts (default 7)
-	K8sPricing   K8sPricing
+	Rules        *rules.Set     // nil = built-in rules
+	LookbackDays int            // utilization window, for texts (default 7)
 	ModelPrices  *pricing.Table // nil = built-in prices
 	Logger       *slog.Logger
 }
@@ -26,7 +25,6 @@ type EngineOptions struct {
 type Engine struct {
 	rules    *rules.Set
 	lookback int
-	k8sPrice K8sPricing
 	prices   *pricing.Table
 	log      *slog.Logger
 	now      func() time.Time
@@ -49,15 +47,10 @@ var evaluators = map[string]evaluator{
 	"volume-orphaned": {[]Kind{KindVolume}, nil, []string{"id", "name", "account", "region", "group"}, evalVolumes},
 	"database-idle": {[]Kind{KindDatabase}, []string{"avg_cpu_below_pct", "busiest_hour_below_pct"},
 		[]string{"id", "account", "region", "group", "server", "database", "service", "tier", "nodes", "current", "recommended", "restart_days", "date"}, evalDatabases},
-	"container-oversized": {[]Kind{KindContainer}, []string{"headroom_pct", "min_reduction_pct", "min_cpu_millicores", "min_memory_mib"},
-		[]string{"namespace", "kind", "owner_kind", "name", "pod", "container", "cpu", "memory"}, evalContainers},
-	"node-idle":          {[]Kind{KindNode}, []string{"low_request_pct", "low_usage_pct", "target_fill_pct"}, []string{"name"}, evalNodes},
-	"ai-model-oversized": {[]Kind{KindAIUsage}, []string{"min_requests", "max_avg_completion_tokens"}, []string{"team", "model", "recommended"}, evalAIUsage},
 	"ai-uncached": {[]Kind{KindAIUsage, KindAIModel}, []string{"min_requests", "min_avg_prompt_tokens", "max_cached_pct", "repeated_share_pct", "cached_discount_pct"},
 		[]string{"model"}, evalUncached},
 	"ai-key-budget":    {[]Kind{KindAIKey}, []string{"min_monthly_spend_usd", "budget_headroom_pct"}, []string{"name", "url", "body", "budget"}, evalKeyBudget},
 	"ai-agent-outlier": {[]Kind{KindAIKey}, []string{"min_monthly_spend_usd", "times_median", "min_keys"}, []string{"name", "url", "body", "budget"}, evalAgentOutlier},
-	"ci-flaky-job":     {[]Kind{KindCIJob}, []string{"min_flaky_runs"}, []string{"repository", "workflow", "job", "run", "attempt"}, evalFlakyJobs},
 }
 
 // LoadBuiltinRules returns a fresh copy of the embedded rules.
@@ -90,7 +83,7 @@ func NewEngine(o EngineOptions) (*Engine, error) {
 			}
 		}
 	}
-	e := &Engine{rules: o.Rules, lookback: o.LookbackDays, k8sPrice: o.K8sPricing, prices: o.ModelPrices, log: o.Logger, now: time.Now}
+	e := &Engine{rules: o.Rules, lookback: o.LookbackDays, prices: o.ModelPrices, log: o.Logger, now: time.Now}
 	if e.lookback < 1 {
 		e.lookback = 7
 	}
@@ -113,10 +106,6 @@ func ApplyConfig(s *rules.Set, a config.AuditConfig, log *slog.Logger) error {
 	}{
 		{"vm_idle_cpu_percent", "CLOUD-01", "avg_cpu_below_pct", a.VMIdleCPUPercent, false},
 		{"db_idle_cpu_percent", "CLOUD-03", "avg_cpu_below_pct", a.DBIdleCPUPercent, false},
-		{"kubernetes.headroom_percent", "K8S-01", "headroom_pct", a.Kubernetes.HeadroomPercent, false},
-		// Zero has always meant "use the default" for the two floors.
-		{"kubernetes.min_cpu_millicores", "K8S-01", "min_cpu_millicores", float64(a.Kubernetes.MinCPUMillicores), a.Kubernetes.MinCPUMillicores <= 0},
-		{"kubernetes.min_memory_mib", "K8S-01", "min_memory_mib", float64(a.Kubernetes.MinMemoryMiB), a.Kubernetes.MinMemoryMiB <= 0},
 	} {
 		if o.skip || !a.IsSet(o.key) {
 			continue
@@ -215,9 +204,6 @@ func (e *Engine) price(r *Resource) {
 		hourly, _ = vmHourly(r, r.VM.Size)
 	case r.DB != nil:
 		hourly, _ = dbHourly(r)
-	case r.Node != nil:
-		r.MonthlyCostUSD = MonthlyCost(r.Node.Allocatable, e.k8sPrice)
-		return
 	}
 	r.MonthlyCostUSD = hourly * HoursPerMonth
 }
@@ -225,7 +211,7 @@ func (e *Engine) price(r *Resource) {
 // newFinding fills in everything a finding takes from its resource.
 func newFinding(r *Resource, c Category) WasteFinding {
 	return WasteFinding{
-		ID: r.findingID, Provider: r.Provider, Category: c, Account: r.Account, Region: r.Region, Namespace: r.Namespace,
+		ID: r.findingID, Provider: r.Provider, Category: c, Account: r.Account, Region: r.Region,
 		ResourceType: r.Type, ResourceID: firstNonEmpty(r.shortID, r.ID), ResourceName: firstNonEmpty(r.displayName, r.Name),
 		Metrics: r.Metrics, Resource: r,
 	}
@@ -376,6 +362,9 @@ var volumeReason = map[Provider]string{
 func evalVolumes(e *Engine, rule *rules.Rule, rs []*Resource) []WasteFinding {
 	var out []WasteFinding
 	for _, r := range rs {
+		if r.Volume.Attached || r.Skip != "" {
+			continue
+		}
 		f := newFinding(r, CategoryOrphanedVolume)
 		f.Current, f.Recommended = r.Volume.Size+", unattached", "snapshot and delete"
 		f.Utilization, f.Reason = r.Volume.Idle, volumeReason[r.Provider]

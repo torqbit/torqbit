@@ -15,7 +15,7 @@ import (
 type Resource struct {
 	Key                          string // fingerprint
 	Source, Kind, Type, ID, Name string
-	Account, Region, Namespace   string
+	Account, Region              string
 	Owner, Team                  string
 	Tags                         map[string]string
 	MonthlyCost                  float64
@@ -76,7 +76,7 @@ func (s *Store) Resources(ctx context.Context, q ResourceFilter) (p ResourcePage
 	if err = s.db.QueryRowContext(ctx, `SELECT count(*) + 0 * ?1`+from, now, q.Kind, q.Source, q.Flagged).Scan(&p.Total); err != nil {
 		return p, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.source_id, r.kind, r.type, r.external_id, r.name, r.account, r.region, r.namespace, r.owner, r.team, r.tags, r.monthly_cost, r.last_seen,
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.source_id, r.kind, r.type, r.external_id, r.name, r.account, r.region, r.owner, r.team, r.tags, r.monthly_cost, r.last_seen,
 		(SELECT json_group_object(m.name, m.value) FROM metric_daily m WHERE m.resource_id = r.id AND m.day = (SELECT max(day) FROM metric_daily WHERE resource_id = r.id)),
 		(SELECT json_group_array(f.id) FROM finding f WHERE f.resource_id = r.id AND `+openCond+`)`+from+`
 		ORDER BY r.monthly_cost DESC, r.name, r.id LIMIT ?5 OFFSET ?6`, now, q.Kind, q.Source, q.Flagged, q.Limit, q.Offset)
@@ -88,7 +88,7 @@ func (s *Store) Resources(ctx context.Context, q ResourceFilter) (p ResourcePage
 		var r Resource
 		var tags, metrics, findings string
 		var seen int64
-		if err := rows.Scan(&r.Key, &r.Source, &r.Kind, &r.Type, &r.ID, &r.Name, &r.Account, &r.Region, &r.Namespace, &r.Owner, &r.Team, &tags, &r.MonthlyCost, &seen, &metrics, &findings); err != nil {
+		if err := rows.Scan(&r.Key, &r.Source, &r.Kind, &r.Type, &r.ID, &r.Name, &r.Account, &r.Region, &r.Owner, &r.Team, &tags, &r.MonthlyCost, &seen, &metrics, &findings); err != nil {
 			return p, err
 		}
 		r.LastSeen = time.Unix(seen, 0).UTC()

@@ -1,5 +1,5 @@
 {{- if .Values.ui.enabled }}
-# Separate from the gateway Service, so that exposing the gateway with a load
+# Separate from the metrics Service, so that exposing metrics with a load
 # balancer does not expose the web interface.
 apiVersion: v1
 kind: Service

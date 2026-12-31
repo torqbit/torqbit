@@ -94,3 +94,14 @@ export function useApi<T>(path: string) {
   const fresh = state.path === path;
   return { data: fresh ? state.data : undefined, error: fresh ? state.error : undefined, reload };
 }
+
+/** Like useApi, and loads again when findings change anywhere in the app. */
+export function useLiveApi<T>(path: string) {
+  const api = useApi<T>(path);
+  const { reload } = api;
+  useEffect(() => {
+    window.addEventListener(changedEvent, reload);
+    return () => window.removeEventListener(changedEvent, reload);
+  }, [reload]);
+  return api;
+}

@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -29,14 +31,6 @@ import (
 	monitoring "google.golang.org/api/monitoring/v3"
 	"google.golang.org/api/option"
 	sqladmin "google.golang.org/api/sqladmin/v1"
-	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
-	metricsv1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
-	metricsfake "k8s.io/metrics/pkg/client/clientset/versioned/fake"
 
 	"github.com/torqbit/torqbit/internal/config"
 )
@@ -228,7 +222,8 @@ func gcpServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestGCPScanFixtures(t *testing.T) {
+func gcpFixture(t *testing.T) *GCPScanner {
+	t.Helper()
 	srv := gcpServer(t)
 	opts := []option.ClientOption{option.WithEndpoint(srv.URL + "/"), option.WithHTTPClient(srv.Client())}
 	cs, err := compute.NewService(t.Context(), opts...)
@@ -239,7 +234,11 @@ func TestGCPScanFixtures(t *testing.T) {
 	ss, _ := sqladmin.NewService(t.Context(), opts...)
 	s := NewGCPScanner(config.Default().Audit, nil)
 	s.connect = func(context.Context) (*gcpServices, error) { return &gcpServices{[]string{"proj"}, cs, ms, ss}, nil }
-	f, err := s.Scan(t.Context())
+	return s
+}
+
+func TestGCPScanFixtures(t *testing.T) {
+	f, err := gcpFixture(t).Scan(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,60 +316,6 @@ func scanDOFixture(t *testing.T, c *godo.Client, dbHTTP *http.Client) []WasteFin
 	return out
 }
 
-// --- Kubernetes ------------------------------------------------------------------
-
-func k8sItems[T any](t *testing.T, name string) []T {
-	t.Helper()
-	var l struct{ Items []T }
-	if err := json.Unmarshal(fixture(t, "k8s/"+name+".json"), &l); err != nil {
-		t.Fatal(err)
-	}
-	return l.Items
-}
-
-func k8sFixture(t *testing.T, cfg config.K8sAuditConfig) *K8sScanner {
-	t.Helper()
-	var objs []runtime.Object
-	for _, o := range k8sItems[corev1.Pod](t, "pods") {
-		objs = append(objs, &o)
-	}
-	for _, o := range k8sItems[appsv1.ReplicaSet](t, "replicasets") {
-		objs = append(objs, &o)
-	}
-	for _, o := range k8sItems[autoscalingv2.HorizontalPodAutoscaler](t, "hpas") {
-		objs = append(objs, &o)
-	}
-	for _, o := range k8sItems[corev1.Node](t, "nodes") {
-		objs = append(objs, &o)
-	}
-	client := k8sfake.NewClientset(objs...)
-	mc := metricsfake.NewSimpleClientset()
-	mc.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, &metricsv1beta1.PodMetricsList{Items: k8sItems[metricsv1beta1.PodMetrics](t, "podmetrics")}, nil
-	})
-	mc.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, &metricsv1beta1.NodeMetricsList{Items: k8sItems[metricsv1beta1.NodeMetrics](t, "nodemetrics")}, nil
-	})
-	t.Cleanup(func() {
-		for _, a := range append(client.Actions(), mc.Actions()...) {
-			if a.GetVerb() != "list" && a.GetVerb() != "get" {
-				t.Errorf("scanner made a non-read request: %s %s", a.GetVerb(), a.GetResource().Resource)
-			}
-		}
-	})
-	s := NewK8sScanner(cfg, nil)
-	s.initOnce.Do(func() { s.client, s.metrics, s.cluster = client, mc, "test-cluster" })
-	return s
-}
-
-func TestK8sScanFixtures(t *testing.T) {
-	f, err := k8sFixture(t, config.Default().Audit.Kubernetes).Scan(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkGolden(t, "k8s", f)
-}
-
 func TestAzureScanFixtures(t *testing.T) {
 	srv := fakeARM(t)
 	defer srv.Close()
@@ -380,4 +325,56 @@ func TestAzureScanFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkGolden(t, "azure", f)
+}
+
+// Every volume is listed, attached or not; attached and ignored ones are
+// never findings (the golden files above hold only the orphans).
+func TestAllVolumesListed(t *testing.T) {
+	c, dbHTTP := doServer(t)
+	a := config.Default().Audit
+	a.DigitalOcean.Token = "test"
+	do := NewDOScanner(a, nil)
+	do.http, do.client = dbHTTP, c
+	for _, tc := range []struct {
+		name                string
+		discover            func(context.Context) (*Inventory, error)
+		attached            map[string]string // volume name -> machine
+		unattached, ignored []string
+	}{
+		{"aws", awsFixture(t).Discover, map[string]string{"vol-root": "i-busy"}, []string{"old data", "vol-io1"}, []string{"vol-ignored"}},
+		{"gcp", gcpFixture(t).Discover, map[string]string{"attached": "busy"}, []string{"orphan-ssd", "never-used", "regional"}, nil},
+		{"do", do.Discover, map[string]string{"in-use": "Droplet 3"}, []string{"minio-old"}, []string{"ignored"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv, err := tc.discover(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			vols := map[string]*Resource{}
+			for _, r := range inv.Resources {
+				if r.Kind == KindVolume {
+					vols[r.Name] = r
+				}
+			}
+			if want := len(tc.attached) + len(tc.unattached) + len(tc.ignored); len(vols) != want {
+				t.Fatalf("want %d volumes, got %d: %v", want, len(vols), slices.Sorted(maps.Keys(vols)))
+			}
+			for name, machine := range tc.attached {
+				r := vols[name]
+				if r == nil || !r.Volume.Attached || r.Volume.Idle != "attached to "+machine || r.Metrics["attached"] != 1 || r.Metrics["size_gib"] == 0 {
+					t.Errorf("attached volume %s: %+v", name, r)
+				}
+			}
+			for _, name := range tc.unattached {
+				if r := vols[name]; r == nil || r.Volume.Attached || r.Skip != "" || r.Metrics["attached"] != 0 {
+					t.Errorf("unattached volume %s: %+v", name, r)
+				}
+			}
+			for _, name := range tc.ignored {
+				if r := vols[name]; r == nil || r.Skip == "" {
+					t.Errorf("ignored volume %s is not listed with a skip reason: %+v", name, r)
+				}
+			}
+		})
+	}
 }

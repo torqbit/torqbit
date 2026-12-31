@@ -102,6 +102,10 @@
   "reason": "Volume is not attached to any Droplet.",
   "monthly_cost_usd": 50,
   "monthly_savings_usd": 50,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 500
+  },
   "actions": [
    {
     "kind": "cli",

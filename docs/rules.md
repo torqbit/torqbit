@@ -1,6 +1,6 @@
 # Rules reference
 
-Torqbit finds waste and risks with the ten rules below. Each one is a YAML file in [`rules/`](../rules). A rule never changes anything: it produces a finding with evidence and a command that you can run yourself.
+Torqbit finds waste and risks in cloud infrastructure and AI deployments with the six rules below. Each one is a YAML file in [`rules/`](../rules). A rule never changes anything: it produces a finding with evidence and a command that you can run yourself.
 
 ## Change a rule
 
@@ -25,7 +25,7 @@ trigger:
 
 Rules marked *from the saving* are low below $50 a month, medium below $500 and high from $500. The others have a fixed severity.
 
-`audit.min_monthly_savings_usd` (`--min-savings`) hides smaller findings, except those of AI-01, AI-03, AI-04 and CI-01, which can matter without a saving.
+`audit.min_monthly_savings_usd` (`--min-savings`) hides smaller findings, except those of AI-01, AI-03 and AI-04, which can matter without a saving.
 
 ## Cloud
 
@@ -65,33 +65,6 @@ DigitalOcean only reports samples, so there the highest sample has to be below `
 
 Saving: the full compute price for unused databases, otherwise the difference to one size smaller. The fix for an unused RDS database **deletes** it with a final snapshot.
 
-## Kubernetes
-
-### K8S-01 Oversized container requests
-
-Containers that reserve far more CPU or memory than they use at their peak. Severity: from the saving.
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `headroom_pct` | 25 | Added to the peak. Also `audit.kubernetes.headroom_percent` |
-| `min_reduction_pct` | 10 | Ignore smaller reductions |
-| `min_cpu_millicores` | 10 | Never recommend less CPU. Also `audit.kubernetes.min_cpu_millicores` |
-| `min_memory_mib` | 32 | Never recommend less memory. Also `audit.kubernetes.min_memory_mib` |
-
-Saving: freed requests across all replicas at the rates in `audit.pricing`.
-
-### K8S-02 Node can be removed
-
-A node that is mostly empty, whose pods fit on the other nodes. Severity: from the saving.
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `low_request_pct` | 30 | Limit for requested CPU and memory |
-| `low_usage_pct` | 30 | Limit for used CPU and memory |
-| `target_fill_pct` | 80 | The other nodes have to stay below this |
-
-Saving: the node's CPU and memory at the rates in `audit.pricing`.
-
 ## AI
 
 ### AI-01 Uncached repeated prompt
@@ -107,17 +80,6 @@ Long prompts that hardly use a prompt cache. Needs LiteLLM or vLLM. Severity: fr
 | `cached_discount_pct` | 50 | Assumed discount for cached tokens |
 
 The saving is an estimate built on the last two values: LiteLLM reports how much was cached, not whether prompts repeat. On vLLM, the rule fires only when prefix caching is off, and the saving is $0 because GPU time has no price in Torqbit.
-
-### AI-02 Premium model for short answers
-
-A premium model that mostly gives short answers in Torqbit's own [AI gateway](../README.md#ai-gateway). Severity: from the saving.
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `min_requests` | 50 | Ignore models with fewer requests this month |
-| `max_avg_completion_tokens` | 350 | Average answer length |
-
-Saving: the same tokens at the price of the cheaper sibling, projected to a full month.
 
 ### AI-03 Shared key without a budget
 
@@ -141,15 +103,3 @@ A LiteLLM key that spends far more on coding agents than the others. Severity: m
 | `min_keys` | 5 | Fewer keys with coding agents are too few to compare |
 
 Agents are recognised by the User-Agent that LiteLLM records. Saving: none, because high spend can be justified.
-
-## CI
-
-### CI-01 Flaky CI job
-
-A GitHub Actions job that fails and then passes when the same run is started again. Looks at the last 14 days. Severity: medium.
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `min_flaky_runs` | 3 | Ignore jobs that were flaky in fewer runs |
-
-Saving: the minutes of the failed attempts at GitHub's list price for standard runners, projected to a month. Public repositories, self-hosted runners and larger runners count as $0.

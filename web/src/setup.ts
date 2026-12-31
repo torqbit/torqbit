@@ -107,6 +107,7 @@ function apply(place: Place, provider: Provider["id"], settings: string[], value
   ];
 }
 
+// "ai" was the removed built-in AI gateway; naming it would stop the audit.
 const named = (provider: string, sources: string[]) => [`providers: ${yamlList([...new Set([...sources.filter((s) => s !== "ai"), provider])])}`];
 
 // AWS

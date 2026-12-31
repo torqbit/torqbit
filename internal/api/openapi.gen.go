@@ -40,16 +40,13 @@ func (e FindingStatus) Valid() bool {
 
 // Defines values for ResourceKind.
 const (
-	AiKey        ResourceKind = "ai-key"
-	AiModel      ResourceKind = "ai-model"
-	AiUsage      ResourceKind = "ai-usage"
-	CiJob        ResourceKind = "ci-job"
-	Container    ResourceKind = "container"
-	Database     ResourceKind = "database"
-	Node         ResourceKind = "node"
-	SecurityScan ResourceKind = "security-scan"
-	Vm           ResourceKind = "vm"
-	Volume       ResourceKind = "volume"
+	AiKey         ResourceKind = "ai-key"
+	AiModel       ResourceKind = "ai-model"
+	AiUsage       ResourceKind = "ai-usage"
+	BlobContainer ResourceKind = "blob-container"
+	Database      ResourceKind = "database"
+	Vm            ResourceKind = "vm"
+	Volume        ResourceKind = "volume"
 )
 
 // Valid indicates whether the value is a known member of the ResourceKind enum.
@@ -61,15 +58,9 @@ func (e ResourceKind) Valid() bool {
 		return true
 	case AiUsage:
 		return true
-	case CiJob:
-		return true
-	case Container:
+	case BlobContainer:
 		return true
 	case Database:
-		return true
-	case Node:
-		return true
-	case SecurityScan:
 		return true
 	case Vm:
 		return true
@@ -223,7 +214,6 @@ type ResourceRef struct {
 	Id         string       `json:"id"`
 	Kind       ResourceKind `json:"kind"`
 	Name       string       `json:"name"`
-	Namespace  string       `json:"namespace"`
 	Owner      string       `json:"owner"`
 	Region     string       `json:"region"`
 	Source     string       `json:"source"`
@@ -351,7 +341,7 @@ type ListFindingsParams struct {
 	// Status Default is open.
 	Status *FindingStatus `form:"status,omitempty" json:"status,omitempty"`
 
-	// Area Area of the rule, for example cloud, k8s or ai.
+	// Area Area of the rule, cloud or ai.
 	Area     *string   `form:"area,omitempty" json:"area,omitempty"`
 	Severity *Severity `form:"severity,omitempty" json:"severity,omitempty"`
 

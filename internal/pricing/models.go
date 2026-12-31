@@ -1,5 +1,5 @@
-// Package pricing holds LLM token prices shared by the gateway (budget
-// enforcement) and the auditor (AI spend recommendations).
+// Package pricing holds the LLM token prices that the auditor uses for its
+// AI spend recommendations.
 //
 // Prices are list prices in USD per one million tokens. They are defaults
 // only: override or extend them in quotas.yaml under `model_pricing`.
@@ -38,15 +38,6 @@ var DefaultModelPrices = map[string]ModelPrice{
 	"gemini-2.0-flash":       {InputPerMTok: 0.10, OutputPerMTok: 0.40},
 	"text-embedding-3-small": {InputPerMTok: 0.02},
 	"text-embedding-3-large": {InputPerMTok: 0.13},
-}
-
-// CheaperAlternatives maps an expensive model to a cheaper model that is a
-// reasonable drop-in for short, simple completions.
-var CheaperAlternatives = map[string]string{
-	"gpt-4o":         "gpt-4o-mini",
-	"gpt-4.1":        "gpt-4.1-mini",
-	"gpt-4-turbo":    "gpt-4o-mini",
-	"gemini-2.5-pro": "gemini-2.5-flash",
 }
 
 // Table resolves model names to prices. Lookup is exact first, then the

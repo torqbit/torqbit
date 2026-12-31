@@ -23,7 +23,7 @@ func TestBuiltinRulesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"AI-02", "CLOUD-01", "CLOUD-02", "CLOUD-03", "K8S-01", "K8S-02"} {
+	for _, id := range []string{"AI-01", "CLOUD-01", "CLOUD-02", "CLOUD-03", "AI-03", "AI-04"} {
 		if r := s.Get(id); r == nil || !r.Enabled {
 			t.Errorf("rule %s missing or disabled", id)
 		}
@@ -41,7 +41,7 @@ func TestBuiltinRulesLoad(t *testing.T) {
 func TestUserRulesOverride(t *testing.T) {
 	s, err := rules.Load(builtin.FS, user(
 		"vm.yaml", "id: CLOUD-01\nseverity: high\ntrigger: {params: {avg_cpu_below_pct: 8}}\n",
-		"sub/ai.yml", "id: AI-02\nenabled: false\n",
+		"sub/ai.yml", "id: AI-01\nenabled: false\n",
 		"empty.yaml", "# nothing\n",
 		"notes.txt", "not a rule",
 		"..2026_01_01/vm.yaml", "id: CLOUD-01\n", // ConfigMap volume internals
@@ -56,8 +56,8 @@ func TestUserRulesOverride(t *testing.T) {
 	if vm.Param("one_step_p95_below_pct") != 30 || vm.Title == "" || len(vm.Fixes) != 5 {
 		t.Errorf("unmentioned fields changed: %+v", vm)
 	}
-	if s.Get("AI-02").Enabled {
-		t.Error("AI-02 should be disabled")
+	if s.Get("AI-01").Enabled {
+		t.Error("AI-01 should be disabled")
 	}
 	if from, err := s.Override("CLOUD-01", "avg_cpu_below_pct", 5); err != nil || from != "vm.yaml" {
 		t.Errorf("Override reported %q, %v", from, err)
@@ -92,7 +92,7 @@ func TestUserRulesRejectMistakes(t *testing.T) {
 			}
 		})
 	}
-	if _, err := rules.Load(builtin.FS, user("a.yaml", "id: AI-02\n", "b.yaml", "id: AI-02\n")); err == nil {
+	if _, err := rules.Load(builtin.FS, user("a.yaml", "id: AI-01\n", "b.yaml", "id: AI-01\n")); err == nil {
 		t.Error("two files for one rule accepted")
 	}
 }

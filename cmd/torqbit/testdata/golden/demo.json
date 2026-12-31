@@ -3,12 +3,6 @@
   "demo": true,
   "providers": [
     {
-      "provider": "k8s",
-      "status": "ok",
-      "findings": 9,
-      "duration_ns": 0
-    },
-    {
       "provider": "aws",
       "status": "ok",
       "findings": 8,
@@ -31,42 +25,9 @@
       "status": "ok",
       "findings": 3,
       "duration_ns": 0
-    },
-    {
-      "provider": "ai",
-      "status": "ok",
-      "findings": 2,
-      "duration_ns": 0
     }
   ],
   "findings": [
-    {
-      "id": "ai/support-triage/gpt-4o",
-      "provider": "ai",
-      "category": "ai-model-downgrade",
-      "severity": "high",
-      "resource_type": "LLMModel",
-      "resource_id": "gpt-4o",
-      "resource_name": "team support-triage -\u003e gpt-4o",
-      "current": "gpt-4o",
-      "recommended": "gpt-4o-mini",
-      "utilization": "412000 req, avg 60 completion tok",
-      "reason": "Average completion is 60 tokens; short outputs (classification, extraction, routing) rarely need gpt-4o. Run an eval, then route via fallback_deployment or switch the model.",
-      "monthly_cost_usd": 3572.44,
-      "monthly_savings_usd": 3358.09,
-      "metrics": {
-        "completion_tokens": 24700000,
-        "projection_factor": 3.0416666666666665,
-        "prompt_tokens": 371000000,
-        "requests": 412000
-      },
-      "actions": [
-        {
-          "kind": "config",
-          "description": "In quotas.yaml set `fallback_deployment: gpt-4o-mini` for team support-triage model gpt-4o, or migrate the caller to gpt-4o-mini"
-        }
-      ]
-    },
     {
       "id": "azure/sql/rg-crm/sql-crm-prod/crm-archive",
       "provider": "azure",
@@ -155,51 +116,6 @@
       ]
     },
     {
-      "id": "k8s/data/deployment/etl-worker/worker",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "Deployment",
-      "resource_id": "etl-worker",
-      "resource_name": "deployment/etl-worker [worker]",
-      "namespace": "data",
-      "current": "cpu 2, mem 8Gi",
-      "recommended": "cpu 190m, mem 1516Mi",
-      "utilization": "cpu 8% / mem 15% peak",
-      "reason": "Peak usage across 8 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 567.17,
-      "monthly_savings_usd": 495.46,
-      "metrics": {
-        "peak_cpu_milli": 150,
-        "peak_memory_mib": 1210,
-        "replicas": 8,
-        "request_cpu_milli": 2000,
-        "request_mem_mib": 8192
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower worker requests on deployment/etl-worker",
-          "command": "kubectl -n data set resources deployment/etl-worker -c worker --requests=cpu=190m,memory=1516Mi",
-          "patch": {
-            "namespace": "data",
-            "kind": "Deployment",
-            "name": "etl-worker",
-            "container": "worker",
-            "current_requests": {
-              "cpu_millicores": 2000,
-              "memory_mib": 8192
-            },
-            "recommended_requests": {
-              "cpu_millicores": 190,
-              "memory_mib": 1516
-            }
-          }
-        }
-      ]
-    },
-    {
       "id": "gcp/cloudsql/metrics-pg",
       "provider": "gcp",
       "category": "database-downsize",
@@ -259,78 +175,6 @@
       ]
     },
     {
-      "id": "ai/search/gpt-4.1",
-      "provider": "ai",
-      "category": "ai-model-downgrade",
-      "severity": "medium",
-      "resource_type": "LLMModel",
-      "resource_id": "gpt-4.1",
-      "resource_name": "team search -\u003e gpt-4.1",
-      "current": "gpt-4.1",
-      "recommended": "gpt-4.1-mini",
-      "utilization": "96000 req, avg 55 completion tok",
-      "reason": "Average completion is 55 tokens; short outputs (classification, extraction, routing) rarely need gpt-4.1. Run an eval, then route via fallback_deployment or switch the model.",
-      "monthly_cost_usd": 450.17,
-      "monthly_savings_usd": 360.13,
-      "metrics": {
-        "completion_tokens": 5300000,
-        "projection_factor": 3.0416666666666665,
-        "prompt_tokens": 52800000,
-        "requests": 96000
-      },
-      "actions": [
-        {
-          "kind": "config",
-          "description": "In quotas.yaml set `fallback_deployment: gpt-4.1-mini` for team search model gpt-4.1, or migrate the caller to gpt-4.1-mini"
-        }
-      ]
-    },
-    {
-      "id": "k8s/payments/statefulset/ledger/postgres",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "StatefulSet",
-      "resource_id": "ledger",
-      "resource_name": "statefulset/ledger [postgres]",
-      "namespace": "payments",
-      "current": "cpu 4, mem 16Gi",
-      "recommended": "cpu 775m, mem 6500Mi",
-      "utilization": "cpu 16% / mem 32% peak",
-      "reason": "Peak usage across 3 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 425.38,
-      "monthly_savings_usd": 312.82,
-      "metrics": {
-        "peak_cpu_milli": 620,
-        "peak_memory_mib": 5200,
-        "replicas": 3,
-        "request_cpu_milli": 4000,
-        "request_mem_mib": 16384
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower postgres requests on statefulset/ledger",
-          "command": "kubectl -n payments set resources statefulset/ledger -c postgres --requests=cpu=775m,memory=6500Mi",
-          "patch": {
-            "namespace": "payments",
-            "kind": "StatefulSet",
-            "name": "ledger",
-            "container": "postgres",
-            "current_requests": {
-              "cpu_millicores": 4000,
-              "memory_mib": 16384
-            },
-            "recommended_requests": {
-              "cpu_millicores": 775,
-              "memory_mib": 6500
-            }
-          }
-        }
-      ]
-    },
-    {
       "id": "aws/ebs/vol-0a9b8c7d6e5f4a3b2",
       "provider": "aws",
       "category": "orphaned-volume",
@@ -346,6 +190,10 @@
       "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
       "monthly_cost_usd": 285,
       "monthly_savings_usd": 285,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 200
+      },
       "actions": [
         {
           "kind": "cli",
@@ -416,51 +264,6 @@
       ]
     },
     {
-      "id": "k8s/shop/deployment/checkout-api/api",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "Deployment",
-      "resource_id": "checkout-api",
-      "resource_name": "deployment/checkout-api [api]",
-      "namespace": "shop",
-      "current": "cpu 2, mem 4Gi",
-      "recommended": "cpu 390m, mem 1116Mi",
-      "utilization": "cpu 16% / mem 22% peak",
-      "reason": "Peak usage across 6 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 351.14,
-      "monthly_savings_usd": 276.92,
-      "metrics": {
-        "peak_cpu_milli": 310,
-        "peak_memory_mib": 890,
-        "replicas": 6,
-        "request_cpu_milli": 2000,
-        "request_mem_mib": 4096
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower api requests on deployment/checkout-api",
-          "command": "kubectl -n shop set resources deployment/checkout-api -c api --requests=cpu=390m,memory=1116Mi",
-          "patch": {
-            "namespace": "shop",
-            "kind": "Deployment",
-            "name": "checkout-api",
-            "container": "api",
-            "current_requests": {
-              "cpu_millicores": 2000,
-              "memory_mib": 4096
-            },
-            "recommended_requests": {
-              "cpu_millicores": 390,
-              "memory_mib": 1116
-            }
-          }
-        }
-      ]
-    },
-    {
       "id": "azure/vm/rg-legacy/vm-build-agent-03",
       "provider": "azure",
       "category": "vm-downsize",
@@ -491,54 +294,6 @@
       ]
     },
     {
-      "id": "k8s/node/ip-10-0-2-55.ec2.internal",
-      "provider": "k8s",
-      "category": "node-consolidation",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "region": "us-east-1a",
-      "resource_type": "Node",
-      "resource_id": "ip-10-0-2-55.ec2.internal",
-      "resource_name": "ip-10-0-2-55.ec2.internal",
-      "current": "m6i.2xlarge (7910m cpu, 30310Mi mem)",
-      "recommended": "drain and remove",
-      "utilization": "requests cpu 14% / mem 13%, usage cpu 3% / mem 7%",
-      "reason": "Its pods fit on the remaining nodes while keeping them under 80% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.",
-      "monthly_cost_usd": 274.08,
-      "monthly_savings_usd": 274.08,
-      "actions": [
-        {
-          "kind": "cli",
-          "description": "Cordon and drain the node, then remove it from its node pool",
-          "command": "kubectl cordon ip-10-0-2-55.ec2.internal \u0026\u0026 kubectl drain ip-10-0-2-55.ec2.internal --ignore-daemonsets --delete-emptydir-data --timeout=10m"
-        }
-      ]
-    },
-    {
-      "id": "k8s/node/ip-10-0-3-09.ec2.internal",
-      "provider": "k8s",
-      "category": "node-consolidation",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "region": "us-east-1b",
-      "resource_type": "Node",
-      "resource_id": "ip-10-0-3-09.ec2.internal",
-      "resource_name": "ip-10-0-3-09.ec2.internal",
-      "current": "m6i.2xlarge (7910m cpu, 30310Mi mem)",
-      "recommended": "drain and remove",
-      "utilization": "requests cpu 11% / mem 9%, usage cpu 2% / mem 5%",
-      "reason": "Its pods fit on the remaining nodes while keeping them under 80% requested. If cluster-autoscaler or Karpenter manages this pool, lower the pool minimum instead of draining by hand.",
-      "monthly_cost_usd": 274.08,
-      "monthly_savings_usd": 274.08,
-      "actions": [
-        {
-          "kind": "cli",
-          "description": "Cordon and drain the node, then remove it from its node pool",
-          "command": "kubectl cordon ip-10-0-3-09.ec2.internal \u0026\u0026 kubectl drain ip-10-0-3-09.ec2.internal --ignore-daemonsets --delete-emptydir-data --timeout=10m"
-        }
-      ]
-    },
-    {
       "id": "azure/mysql-flexible/rg-wordpress/mysql-wp-staging",
       "provider": "azure",
       "category": "database-downsize",
@@ -564,51 +319,6 @@
           "kind": "cli",
           "description": "Stop the server (it restarts automatically after 30 days)",
           "command": "az mysql flexible-server stop --subscription 8f3e2a71-5c4d-4b9e-a1f0-2d6c7e9b4a13 -g rg-wordpress -n mysql-wp-staging"
-        }
-      ]
-    },
-    {
-      "id": "k8s/ml/deployment/embedding-svc/server",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "Deployment",
-      "resource_id": "embedding-svc",
-      "resource_name": "deployment/embedding-svc [server]",
-      "namespace": "ml",
-      "current": "cpu 4, mem 16Gi",
-      "recommended": "cpu 1080m, mem 7320Mi",
-      "utilization": "cpu 22% / mem 36% peak",
-      "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 283.58,
-      "monthly_savings_usd": 189.52,
-      "metrics": {
-        "peak_cpu_milli": 864,
-        "peak_memory_mib": 5856,
-        "replicas": 2,
-        "request_cpu_milli": 4000,
-        "request_mem_mib": 16384
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower server requests on deployment/embedding-svc",
-          "command": "kubectl -n ml set resources deployment/embedding-svc -c server --requests=cpu=1080m,memory=7320Mi",
-          "patch": {
-            "namespace": "ml",
-            "kind": "Deployment",
-            "name": "embedding-svc",
-            "container": "server",
-            "current_requests": {
-              "cpu_millicores": 4000,
-              "memory_mib": 16384
-            },
-            "recommended_requests": {
-              "cpu_millicores": 1080,
-              "memory_mib": 7320
-            }
-          }
         }
       ]
     },
@@ -652,57 +362,16 @@
       "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
       "monthly_cost_usd": 170,
       "monthly_savings_usd": 170,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 1000
+      },
       "actions": [
         {
           "kind": "cli",
           "description": "Snapshot the disk, then delete it",
           "command": "gcloud compute snapshots create spark-shuffle-ssd-3-torqbit-backup --project acme-analytics-prod --source-disk spark-shuffle-ssd-3 --source-disk-zone us-central1-b \u0026\u0026 gcloud compute disks delete spark-shuffle-ssd-3 --project acme-analytics-prod --zone us-central1-b --quiet",
           "destructive": true
-        }
-      ]
-    },
-    {
-      "id": "k8s/monitoring/daemonset/fluent-bit/fluent-bit",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "DaemonSet",
-      "resource_id": "fluent-bit",
-      "resource_name": "daemonset/fluent-bit [fluent-bit]",
-      "namespace": "monitoring",
-      "current": "cpu 500m, mem 1Gi",
-      "recommended": "cpu 50m, mem 148Mi",
-      "utilization": "cpu 8% / mem 12% peak",
-      "reason": "Peak usage across 12 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 175.57,
-      "monthly_savings_usd": 156.36,
-      "metrics": {
-        "peak_cpu_milli": 38,
-        "peak_memory_mib": 118,
-        "replicas": 12,
-        "request_cpu_milli": 500,
-        "request_mem_mib": 1024
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower fluent-bit requests on daemonset/fluent-bit",
-          "command": "kubectl -n monitoring set resources daemonset/fluent-bit -c fluent-bit --requests=cpu=50m,memory=148Mi",
-          "patch": {
-            "namespace": "monitoring",
-            "kind": "DaemonSet",
-            "name": "fluent-bit",
-            "container": "fluent-bit",
-            "current_requests": {
-              "cpu_millicores": 500,
-              "memory_mib": 1024
-            },
-            "recommended_requests": {
-              "cpu_millicores": 50,
-              "memory_mib": 148
-            }
-          }
         }
       ]
     },
@@ -752,6 +421,10 @@
       "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
       "monthly_cost_usd": 135.17,
       "monthly_savings_usd": 135.17,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 1024
+      },
       "actions": [
         {
           "kind": "cli",
@@ -807,57 +480,16 @@
       "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
       "monthly_cost_usd": 100,
       "monthly_savings_usd": 100,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 1000
+      },
       "actions": [
         {
           "kind": "cli",
           "description": "Snapshot the volume, wait for it to complete, then delete the volume",
           "command": "SNAP=$(aws ec2 create-snapshot --region us-east-1 --volume-id vol-0bb1c2d3e4f5a6b7c --description \"torqbit backup of vol-0bb1c2d3e4f5a6b7c\" --query SnapshotId --output text) \u0026\u0026 aws ec2 wait snapshot-completed --region us-east-1 --snapshot-ids \"$SNAP\" \u0026\u0026 aws ec2 delete-volume --region us-east-1 --volume-id vol-0bb1c2d3e4f5a6b7c",
           "destructive": true
-        }
-      ]
-    },
-    {
-      "id": "k8s/shop/deployment/cart/cart",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "medium",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "Deployment",
-      "resource_id": "cart",
-      "resource_name": "deployment/cart [cart]",
-      "namespace": "shop",
-      "current": "cpu 1, mem 2Gi",
-      "recommended": "cpu 150m, mem 428Mi",
-      "utilization": "cpu 12% / mem 17% peak",
-      "reason": "Peak usage across 4 replica(s) plus 25% headroom is well below requests. An HPA scales this workload: utilization targets are relative to requests, so lowering requests raises reported utilization and may add replicas; adjust the HPA target with this change.",
-      "monthly_cost_usd": 117.05,
-      "monthly_savings_usd": 98.03,
-      "metrics": {
-        "peak_cpu_milli": 120,
-        "peak_memory_mib": 340,
-        "replicas": 4,
-        "request_cpu_milli": 1000,
-        "request_mem_mib": 2048
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower cart requests on deployment/cart",
-          "command": "kubectl -n shop set resources deployment/cart -c cart --requests=cpu=150m,memory=428Mi",
-          "patch": {
-            "namespace": "shop",
-            "kind": "Deployment",
-            "name": "cart",
-            "container": "cart",
-            "current_requests": {
-              "cpu_millicores": 1000,
-              "memory_mib": 2048
-            },
-            "recommended_requests": {
-              "cpu_millicores": 150,
-              "memory_mib": 428
-            }
-          }
         }
       ]
     },
@@ -907,6 +539,10 @@
       "reason": "Volume is not attached to any Droplet.",
       "monthly_cost_usd": 50,
       "monthly_savings_usd": 50,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 500
+      },
       "actions": [
         {
           "kind": "cli",
@@ -962,6 +598,10 @@
       "reason": "Volume is not attached to any instance; a snapshot costs ~$0.05/GB-month and keeps the data.",
       "monthly_cost_usd": 40,
       "monthly_savings_usd": 40,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 500
+      },
       "actions": [
         {
           "kind": "cli",
@@ -987,6 +627,10 @@
       "reason": "Disk is not attached to any VM. An incremental snapshot costs ~$0.05/GiB-month of used data and keeps it restorable.",
       "monthly_cost_usd": 38.4,
       "monthly_savings_usd": 38.4,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 512
+      },
       "actions": [
         {
           "kind": "cli",
@@ -1012,6 +656,10 @@
       "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
       "monthly_cost_usd": 25,
       "monthly_savings_usd": 25,
+      "metrics": {
+        "attached": 0,
+        "size_gib": 250
+      },
       "actions": [
         {
           "kind": "cli",
@@ -1020,69 +668,19 @@
           "destructive": true
         }
       ]
-    },
-    {
-      "id": "k8s/ml/deployment/embedding-svc/envoy",
-      "provider": "k8s",
-      "category": "pod-rightsizing",
-      "severity": "low",
-      "account": "prod-eks-us-east-1",
-      "resource_type": "Deployment",
-      "resource_id": "embedding-svc",
-      "resource_name": "deployment/embedding-svc [envoy]",
-      "namespace": "ml",
-      "current": "cpu 500m, mem 512Mi",
-      "recommended": "cpu 35m, mem 76Mi",
-      "utilization": "cpu 6% / mem 11% peak",
-      "reason": "Peak usage across 2 replica(s) plus 25% headroom is well below requests.",
-      "monthly_cost_usd": 26.17,
-      "monthly_savings_usd": 24.09,
-      "metrics": {
-        "peak_cpu_milli": 28,
-        "peak_memory_mib": 58,
-        "replicas": 2,
-        "request_cpu_milli": 500,
-        "request_mem_mib": 512
-      },
-      "actions": [
-        {
-          "kind": "k8s-patch",
-          "description": "Lower envoy requests on deployment/embedding-svc",
-          "command": "kubectl -n ml set resources deployment/embedding-svc -c envoy --requests=cpu=35m,memory=76Mi",
-          "patch": {
-            "namespace": "ml",
-            "kind": "Deployment",
-            "name": "embedding-svc",
-            "container": "envoy",
-            "current_requests": {
-              "cpu_millicores": 500,
-              "memory_mib": 512
-            },
-            "recommended_requests": {
-              "cpu_millicores": 35,
-              "memory_mib": 76
-            }
-          }
-        }
-      ]
     }
   ],
-  "total_monthly_cost_usd": 15356.38,
-  "total_monthly_savings_usd": 11836.36,
+  "total_monthly_cost_usd": 8839.55,
+  "total_monthly_savings_usd": 6016.78,
   "savings_by_provider": {
-    "ai": 3718.22,
     "aws": 1883.39,
     "azure": 2982.32,
     "do": 278,
-    "gcp": 873.07,
-    "k8s": 2101.36
+    "gcp": 873.07
   },
   "savings_by_category": {
-    "ai-model-downgrade": 3718.22,
     "database-downsize": 3681.81,
-    "node-consolidation": 548.16,
     "orphaned-volume": 843.57,
-    "pod-rightsizing": 1553.2,
     "vm-downsize": 1491.4
   }
 }

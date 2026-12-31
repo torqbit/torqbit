@@ -9,7 +9,7 @@ LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.da
 
 GET_DOMAIN ?= get.torqbit.com
 
-.PHONY: all ui test-ui build dist release site test boundary generate test-short cover lint fmt tidy vet demo run-proxy docker-build docker-push docker-check helm-lint clean help
+.PHONY: all ui test-ui build dist release site test boundary generate test-short cover lint fmt tidy vet demo docker-build docker-push docker-check helm-lint clean help
 
 all: lint test build ## Lint, test and build
 
@@ -81,9 +81,6 @@ tidy: ## go mod tidy
 
 demo: ## Run the demo audit with patches
 	go run ./cmd/torqbit audit --demo --generate-patches
-
-run-proxy: ## Run the gateway with ./quotas.yaml
-	go run ./cmd/torqbit proxy --config quotas.yaml
 
 docker-build: ## Build the container image for the local platform
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) -t $(IMAGE):$(VERSION:v%=%) .

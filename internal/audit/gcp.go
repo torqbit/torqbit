@@ -175,7 +175,7 @@ func (s *GCPScanner) listVMs(ctx context.Context, project string) ([]*Resource, 
 				if i.Labels["torqbit-ignore"] == "true" {
 					continue
 				}
-				// GKE nodes are handled by the Kubernetes scanner.
+				// GKE nodes are sized by their node pool.
 				if _, gke := i.Labels["goog-gke-node"]; gke {
 					continue
 				}
@@ -270,14 +270,18 @@ func (s *GCPScanner) listDisks(ctx context.Context, project string) ([]*Resource
 	err := s.services.compute.Disks.AggregatedList(project).Pages(ctx, func(l *compute.DiskAggregatedList) error {
 		for _, scoped := range l.Items {
 			for _, d := range scoped.Disks {
-				if len(d.Users) > 0 || d.Labels["torqbit-ignore"] == "true" {
-					continue
-				}
 				zone := path.Base(d.Zone)
 				if zone == "." || zone == "" {
 					zone = path.Base(d.Region)
 				}
-				out = append(out, gcpDisk(project, zone, d.Name, path.Base(d.Type), d.SizeGb, d.LastDetachTimestamp).setTags(d.Labels))
+				r := gcpDisk(project, zone, d.Name, path.Base(d.Type), d.SizeGb, d.LastDetachTimestamp)
+				if len(d.Users) > 0 { // every disk is listed; only one without users is orphaned
+					r.attachedTo(path.Base(d.Users[0]))
+				}
+				if d.Labels["torqbit-ignore"] == "true" {
+					r.Skip = "labeled torqbit-ignore=true"
+				}
+				out = append(out, r.setTags(d.Labels))
 			}
 		}
 		return nil
@@ -291,7 +295,7 @@ func gcpDisk(project, zone, name, typ string, sizeGB int64, lastDetach string) *
 		idle = "detached since " + lastDetach[:min(10, len(lastDetach))]
 	}
 	return &Resource{Kind: KindVolume, Provider: ProviderGCP, Account: project, Region: zone, Type: "PersistentDisk", ID: name, Name: name,
-		MonthlyCostUSD: float64(sizeGB) * gcpDiskGBMonth[typ], findingID: "gcp/disk/" + name,
+		MonthlyCostUSD: float64(sizeGB) * gcpDiskGBMonth[typ], findingID: "gcp/disk/" + name, Metrics: map[string]float64{"size_gib": float64(sizeGB), "attached": 0},
 		Volume: &VolumeSpec{Size: fmt.Sprintf("%s %dGB", typ, sizeGB), Idle: idle}}
 }
 

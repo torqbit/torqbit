@@ -104,8 +104,15 @@ func TestDefaults(t *testing.T) {
 	if s := cfg.Server; s.DataDir != "/var/lib/torqbit" || s.Listen != ":8081" || s.AdminPasswordFile != "/etc/torqbit-admin/password" || s.LicenseFile != "" {
 		t.Errorf("server %+v", s)
 	}
-	if cfg.Proxy.StateFile != "" || cfg.Telemetry.MetricsListen != ":9090" {
-		t.Errorf("state file %q, metrics %q", cfg.Proxy.StateFile, cfg.Telemetry.MetricsListen)
+	if cfg.Telemetry.MetricsListen != ":9090" {
+		t.Errorf("metrics %q", cfg.Telemetry.MetricsListen)
+	}
+	for _, s := range all[*corev1.Service](c) {
+		for _, p := range s.Spec.Ports {
+			if p.Port == 8080 || p.Name == "gateway" {
+				t.Errorf("service %s still exposes the removed gateway", s.Name)
+			}
+		}
 	}
 	if v := c.volume("state"); v == nil || v.EmptyDir == nil {
 		t.Errorf("the data directory must be writable: %+v", v)
@@ -122,19 +129,14 @@ func TestDefaults(t *testing.T) {
 		}
 	}
 
-	for _, role := range all[*rbacv1.ClusterRole](c) {
-		for _, r := range role.Rules {
-			for _, v := range r.Verbs {
-				if v != "get" && v != "list" && v != "watch" {
-					t.Errorf("the ClusterRole may %s %v", v, r.Resources)
-				}
-			}
-			if slices.Contains(r.Resources, "secrets") || slices.Contains(r.Resources, "*") {
-				t.Errorf("the ClusterRole may read %v", r.Resources)
-			}
-		}
+	// Torqbit reads clouds and AI servers, nothing in the cluster.
+	if n := len(all[*rbacv1.ClusterRole](c)) + len(all[*rbacv1.ClusterRoleBinding](c)) + len(all[*rbacv1.Role](c)); n != 0 {
+		t.Errorf("the chart grants %d cluster roles", n)
 	}
 	pod := all[*appsv1.Deployment](c)[0].Spec.Template.Spec
+	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
+		t.Error("the pod gets a Kubernetes API token it does not need")
+	}
 	sc := pod.Containers[0].SecurityContext
 	if !*pod.SecurityContext.RunAsNonRoot || !*sc.ReadOnlyRootFilesystem || *sc.AllowPrivilegeEscalation || !slices.Contains(sc.Capabilities.Drop, "ALL") {
 		t.Error("the pod is less locked down than before")
@@ -159,8 +161,8 @@ func TestEverythingOn(t *testing.T) {
 		t.Errorf("state %+v", v)
 	}
 	cfg := c.config()
-	if s := cfg.Server; s.LicenseFile != "/etc/torqbit-license/license" || s.RulesDir != "/rules" || cfg.Proxy.StateFile != "/var/lib/torqbit/state.json" {
-		t.Errorf("server %+v, state %q", s, cfg.Proxy.StateFile)
+	if s := cfg.Server; s.LicenseFile != "/etc/torqbit-license/license" || s.RulesDir != "/rules" || s.DataDir != "/var/lib/torqbit" {
+		t.Errorf("server %+v", s)
 	}
 	// Every mount needs its volume.
 	for _, m := range all[*appsv1.Deployment](c)[0].Spec.Template.Spec.Containers[0].VolumeMounts {

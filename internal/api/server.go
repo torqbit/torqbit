@@ -303,7 +303,7 @@ func findingOf(f store.Finding) Finding {
 		Fix: f.Fix, FixDestructive: f.FixDestructive, EstSavingMonth: f.EstSavingMonth, FirstSeen: f.FirstSeen, LastSeen: f.LastSeen,
 		SnoozedUntil: optional(f.SnoozedUntil),
 		Resource: ResourceRef{Id: f.ResourceKey, Kind: ResourceKind(f.ResourceKind), Type: f.ResourceType, ExternalId: f.ResourceID, Name: f.ResourceName,
-			Source: f.Source, Account: f.Account, Region: f.Region, Namespace: f.Namespace, Owner: f.Owner, Team: f.Team}}
+			Source: f.Source, Account: f.Account, Region: f.Region, Owner: f.Owner, Team: f.Team}}
 	return out
 }
 
@@ -335,7 +335,7 @@ func (s *server) ListResources(w http.ResponseWriter, r *http.Request, p ListRes
 	for _, x := range res.Resources {
 		out.Resources = append(out.Resources, Resource{Tags: x.Tags, MonthlyCost: x.MonthlyCost, LastSeen: x.LastSeen, Metrics: x.Metrics, OpenFindings: x.OpenFindings,
 			Resource: ResourceRef{Id: x.Key, Kind: ResourceKind(x.Kind), Type: x.Type, ExternalId: x.ID, Name: x.Name, Source: x.Source,
-				Account: x.Account, Region: x.Region, Namespace: x.Namespace, Owner: x.Owner, Team: x.Team}})
+				Account: x.Account, Region: x.Region, Owner: x.Owner, Team: x.Team}})
 	}
 	reply(w, http.StatusOK, out)
 }

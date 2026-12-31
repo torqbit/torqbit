@@ -4,12 +4,9 @@ import (
 	"bufio"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/digitalocean/godo"
 	"github.com/digitalocean/godo/metrics"
-
-	"github.com/torqbit/torqbit/internal/pricing"
 )
 
 func TestDownsizeInstanceType(t *testing.T) {
@@ -236,29 +233,4 @@ pg_stat_database_numbackends{datname="postgres"} 1
 	}
 	approx(t, "cpu", cpu, 3.5)
 	approx(t, "conns", conns, 4)
-}
-
-func TestAIScannerDowngradeRule(t *testing.T) {
-	prices := pricing.NewTable(nil)
-	now := time.Now()
-	stats := []AIUsageStat{
-		{Team: "t", Model: "gpt-4o", Requests: 1000, PromptTokens: 500_000, CompletionTokens: 50_000, Since: now.Add(-73 * time.Hour)},
-		{Team: "t", Model: "gpt-4o", Requests: 10, PromptTokens: 5_000, CompletionTokens: 500, Since: now.Add(-73 * time.Hour)}, // too few requests
-		{Team: "long", Model: "gpt-4o", Requests: 1000, PromptTokens: 500_000, CompletionTokens: 2_000_000, Since: now.Add(-73 * time.Hour)},
-	}
-	for i := range stats {
-		stats[i].CostUSD = prices.Cost(stats[i].Model, stats[i].PromptTokens, stats[i].CompletionTokens)
-	}
-	s := NewAIScanner(AIUsageFunc(func() []AIUsageStat { return stats }), prices)
-	s.now = func() time.Time { return now }
-	fs, err := s.Scan(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fs) != 1 || fs[0].Recommended != "gpt-4o-mini" {
-		t.Fatalf("findings: %+v", fs)
-	}
-	cur := stats[0].CostUSD
-	alt := prices.Cost("gpt-4o-mini", 500_000, 50_000)
-	approx(t, "projected saving", fs[0].MonthlySavingsUSD, (cur-alt)*HoursPerMonth/73)
 }

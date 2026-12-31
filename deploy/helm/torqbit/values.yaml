@@ -3,22 +3,21 @@ image:
   tag: ""            # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
 
-# The gateway keeps rate-limit windows in memory: limits apply per replica.
-# Run one replica, or divide your limits by the replica count. The web
-# interface needs exactly one; set ui.enabled to false to run more.
+# The web interface needs exactly one replica; set ui.enabled to false to run
+# more.
 replicaCount: 1
 
 # Extra arguments for `torqbit serve`.
 args: []
-#  - --providers=k8s,aws
+#  - --providers=aws,litellm
 
 logLevel: info
 logFormat: json
 
-# Secret holding provider keys and team keys, referenced from quotas.yaml as
-# ${VAR}. Create it yourself, e.g.:
+# Secret holding provider credentials, referenced from quotas.yaml as ${VAR}
+# or read from the environment. Create it yourself, e.g.:
 #   kubectl create secret generic torqbit-secrets \
-#     --from-literal=OPENAI_API_KEY=sk-... --from-literal=TEAM_SEARCH_KEY=tb-...
+#     --from-literal=DIGITALOCEAN_TOKEN=dop_v1_... --from-literal=LITELLM_API_KEY=sk-...
 existingSecret: torqbit-secrets
 
 # Additional plain environment variables.
@@ -26,7 +25,7 @@ env: []
 #  - name: AWS_REGION
 #    value: us-east-1
 
-# Optional Torqbit Cloud. Only aggregated, anonymized metadata is shipped.
+# Optional Torqbit Cloud. Only aggregated audit totals are shipped.
 cloud:
   url: ""
   # Key in existingSecret that holds TORQBIT_CLOUD_TOKEN.
@@ -69,23 +68,8 @@ license:
 
 # Contents of quotas.yaml (see the repository's quotas.yaml for every option).
 config:
-  proxy:
-    listen: ":8080"
-    default_upstream: openai
-    cache:
-      enabled: true
-      ttl: 10m
-  upstreams:
-    openai:
-      type: openai
-      base_url: https://api.openai.com
-      api_key: ${OPENAI_API_KEY}
-  teams: []
   audit:
     interval: 6h
-    kubernetes:
-      headroom_percent: 25
-      exclude_namespaces: [kube-system, kube-public, kube-node-lease]
   telemetry:
     metrics_listen: ":9090"
 
@@ -98,17 +82,12 @@ serviceAccount:
   #   azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
   annotations: {}
 
-rbac:
-  # Read-only ClusterRole: get/list/watch on workloads, nodes and metrics.k8s.io.
-  create: true
-
 service:
   type: ClusterIP
-  gatewayPort: 8080
   metricsPort: 9090
 
-# Keeps the findings history, snoozed and muted findings, API tokens and
-# month-to-date budgets when the pod is replaced. Without it they are lost.
+# Keeps the findings history, snoozed and muted findings and API tokens when
+# the pod is replaced. Without it they are lost.
 persistence:
   enabled: false
   # Volumes cannot shrink, and only some storage classes can grow. If you
@@ -116,14 +95,14 @@ persistence:
   size: 1Gi
   storageClass: ""
 
-# Extra volumes, for example Trivy reports (config.audit.trivy.reports) or a
-# directory with changed rules (config.server.rules_dir).
+# Extra volumes, for example a directory with changed rules
+# (config.server.rules_dir).
 extraVolumes: []
-#  - name: trivy-reports
-#    persistentVolumeClaim: {claimName: trivy-reports, readOnly: true}
+#  - name: my-rules
+#    configMap: {name: torqbit-rules}
 extraVolumeMounts: []
-#  - name: trivy-reports
-#    mountPath: /var/lib/trivy-reports
+#  - name: my-rules
+#    mountPath: /etc/torqbit/rules
 #    readOnly: true
 
 # Extra pod labels. For AKS Workload Identity set:

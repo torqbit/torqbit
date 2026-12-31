@@ -122,11 +122,11 @@ func upsertResource(ctx context.Context, tx *sql.Tx, source, id string, r *audit
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO resource (id, source_id, kind, type, external_id, name, account, region, namespace, owner, team, tags, monthly_cost, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO resource (id, source_id, kind, type, external_id, name, account, region, owner, team, tags, monthly_cost, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, account = excluded.account, owner = excluded.owner, team = excluded.team,
 			tags = excluded.tags, monthly_cost = excluded.monthly_cost, last_seen = excluded.last_seen`,
-		id, source, string(r.Kind), r.Type, r.ID, r.Name, r.Account, r.Region, r.Namespace, r.Owner, r.Team, string(tags), cents(r.MonthlyCostUSD), now.Unix()); err != nil {
+		id, source, string(r.Kind), r.Type, r.ID, r.Name, r.Account, r.Region, r.Owner, r.Team, string(tags), cents(r.MonthlyCostUSD), now.Unix()); err != nil {
 		return err
 	}
 	for name, v := range r.Metrics {
@@ -216,7 +216,7 @@ func upsertFinding(ctx context.Context, tx *sql.Tx, fp string, f audit.WasteFind
 // resolveGone resolves open and snoozed findings the scan disproved. Muted
 // findings stay muted, so they do not come back if the problem does.
 func resolveGone(ctx context.Context, tx *sql.Tx, source string, scopes []audit.Scope, judged, triggered map[string]bool, now time.Time) error {
-	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.fingerprint, f.resource_id, f.last_seen, r.kind, r.account, r.region, r.namespace
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.fingerprint, f.resource_id, f.last_seen, r.kind, r.account, r.region
 		FROM finding f JOIN resource r ON r.id = f.resource_id WHERE r.source_id = ? AND f.status IN ('open', 'snoozed')`, source)
 	if err != nil {
 		return err
@@ -225,8 +225,8 @@ func resolveGone(ctx context.Context, tx *sql.Tx, source string, scopes []audit.
 	var gone []int64
 	for rows.Next() {
 		var id, lastSeen int64
-		var fp, resource, kind, account, region, namespace string
-		if err := rows.Scan(&id, &fp, &resource, &lastSeen, &kind, &account, &region, &namespace); err != nil {
+		var fp, resource, kind, account, region string
+		if err := rows.Scan(&id, &fp, &resource, &lastSeen, &kind, &account, &region); err != nil {
 			return err
 		}
 		if triggered[fp] {
@@ -235,7 +235,7 @@ func resolveGone(ctx context.Context, tx *sql.Tx, source string, scopes []audit.
 		resolved, present := judged[resource]
 		if !present {
 			for _, sc := range scopes {
-				resolved = resolved || sc.Covers(audit.Kind(kind), account, region, namespace)
+				resolved = resolved || sc.Covers(audit.Kind(kind), account, region)
 			}
 			if kind == string(audit.KindAIUsage) && now.Sub(time.Unix(lastSeen, 0)) > aiStale {
 				resolved = true

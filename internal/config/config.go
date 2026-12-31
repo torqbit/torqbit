@@ -10,7 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,22 +19,18 @@ import (
 	"github.com/torqbit/torqbit/internal/pricing"
 )
 
-// Upstream types understood by the gateway.
-const (
-	UpstreamOpenAI = "openai"
-	UpstreamAzure  = "azure"
-	UpstreamGemini = "gemini"
-)
-
 // Config is the root configuration document.
 type Config struct {
-	Proxy        ProxyConfig                   `yaml:"proxy"`
-	Upstreams    map[string]Upstream           `yaml:"upstreams"`
-	Teams        []Team                        `yaml:"teams"`
+	// ModelPricing overrides the built-in LLM token prices used by the AI
+	// rules.
 	ModelPricing map[string]pricing.ModelPrice `yaml:"model_pricing"`
 	Audit        AuditConfig                   `yaml:"audit"`
 	Telemetry    TelemetryConfig               `yaml:"telemetry"`
 	Server       ServerConfig                  `yaml:"server"`
+
+	// Ignored lists settings of removed features that the file still has.
+	// They change nothing, so they are reported as a warning, not an error.
+	Ignored []string `yaml:"-"`
 }
 
 // ServerConfig configures the findings store, the API, rules and license.
@@ -53,81 +49,12 @@ type ServerConfig struct {
 	AdminPasswordFile string `yaml:"admin_password_file"`
 }
 
-// ProxyConfig configures the AI token gateway listener.
-type ProxyConfig struct {
-	Listen          string        `yaml:"listen"`
-	DefaultUpstream string        `yaml:"default_upstream"`
-	MaxBodyBytes    int64         `yaml:"max_body_bytes"`
-	UpstreamTimeout time.Duration `yaml:"upstream_timeout"`
-	Cache           CacheConfig   `yaml:"cache"`
-	// StateFile persists month-to-date spend so budgets survive restarts.
-	StateFile string `yaml:"state_file"`
-}
-
-// CacheConfig configures the exact-match prompt cache.
-type CacheConfig struct {
-	Enabled bool          `yaml:"enabled"`
-	TTL     time.Duration `yaml:"ttl"`
-	// MaxEntries bounds memory; least-recently-used entries are evicted.
-	MaxEntries int `yaml:"max_entries"`
-	// MaxEntryBytes skips caching responses larger than this.
-	MaxEntryBytes int `yaml:"max_entry_bytes"`
-	// DeterministicOnly caches only requests with temperature == 0.
-	DeterministicOnly bool `yaml:"deterministic_only"`
-	// SharedAcrossTeams lets teams share cache entries. Off by default so a
-	// response is never served to a team other than the one that paid for it.
-	SharedAcrossTeams bool `yaml:"shared_across_teams"`
-}
-
-// Upstream is an LLM provider endpoint.
-type Upstream struct {
-	Type    string `yaml:"type"`     // openai | azure | gemini
-	BaseURL string `yaml:"base_url"` // e.g. https://my-res.openai.azure.com
-	// APIKey is usually given as ${ENV_VAR}; it is never logged.
-	APIKey     string `yaml:"api_key"`
-	APIVersion string `yaml:"api_version"` // Azure only
-	// InjectStreamUsage adds stream_options.include_usage to streaming
-	// requests so token counts are exact rather than estimated.
-	InjectStreamUsage *bool `yaml:"inject_stream_usage"`
-}
-
-// StreamUsageEnabled reports whether stream usage injection is on (default true).
-func (u Upstream) StreamUsageEnabled() bool {
-	return u.InjectStreamUsage == nil || *u.InjectStreamUsage
-}
-
-// Team is a consumer of the gateway identified by one or more API keys.
-type Team struct {
-	Name     string       `yaml:"name"`
-	Keys     []string     `yaml:"keys"`
-	Upstream string       `yaml:"upstream"`
-	Models   []ModelQuota `yaml:"models"`
-	// Default applies to models the team calls that have no explicit entry.
-	Default *ModelQuota `yaml:"default"`
-}
-
-// ModelQuota holds the limits for one (team, model) pair. Zero means unlimited.
-type ModelQuota struct {
-	Model              string  `yaml:"model"` // model name or Azure deployment name
-	TPM                int64   `yaml:"tpm"`
-	TPH                int64   `yaml:"tph"`
-	MonthlyBudgetUSD   float64 `yaml:"monthly_budget_usd"`
-	FallbackDeployment string  `yaml:"fallback_deployment"`
-	// Upstream overrides the team upstream for this model.
-	Upstream string `yaml:"upstream"`
-	// PricingModel names the price entry for an Azure deployment whose name
-	// differs from the model (e.g. deployment "prod-chat" -> "gpt-4o").
-	PricingModel string `yaml:"pricing_model"`
-}
-
 // AuditConfig configures resource scanners.
 type AuditConfig struct {
 	Interval  time.Duration `yaml:"interval"`
 	Providers []string      `yaml:"providers"`
 	// MinMonthlySavingsUSD hides findings below this value.
 	MinMonthlySavingsUSD float64          `yaml:"min_monthly_savings_usd"`
-	Pricing              ComputePricing   `yaml:"pricing"`
-	Kubernetes           K8sAuditConfig   `yaml:"kubernetes"`
 	AWS                  AWSAuditConfig   `yaml:"aws"`
 	GCP                  GCPAuditConfig   `yaml:"gcp"`
 	DigitalOcean         DOAuditConfig    `yaml:"digitalocean"`
@@ -135,8 +62,6 @@ type AuditConfig struct {
 	// These sources are read only when configured here.
 	LiteLLM LiteLLMAuditConfig `yaml:"litellm"`
 	VLLM    VLLMAuditConfig    `yaml:"vllm"`
-	GitHub  GitHubAuditConfig  `yaml:"github"`
-	Trivy   TrivyAuditConfig   `yaml:"trivy"`
 	// LookbackDays is the utilization window for cloud VMs and databases.
 	LookbackDays int `yaml:"lookback_days"`
 	// VMIdleCPUPercent flags VMs whose average CPU is below this value.
@@ -148,30 +73,9 @@ type AuditConfig struct {
 }
 
 // IsSet reports whether the configuration file sets an audit key, given as a
-// dotted path such as "kubernetes.headroom_percent". Explicit values take
+// dotted path such as "vm_idle_cpu_percent". Explicit values take
 // precedence over rule files; defaults do not.
 func (a AuditConfig) IsSet(key string) bool { return a.set[key] }
-
-// ComputePricing is the blended on-demand price used for Kubernetes math.
-type ComputePricing struct {
-	VCPUHourUSD   float64 `yaml:"vcpu_hour_usd"`
-	GiBRAMHourUSD float64 `yaml:"gib_ram_hour_usd"`
-}
-
-// K8sAuditConfig configures the Kubernetes scanner.
-type K8sAuditConfig struct {
-	Kubeconfig        string   `yaml:"kubeconfig"`
-	Namespaces        []string `yaml:"namespaces"`
-	ExcludeNamespaces []string `yaml:"exclude_namespaces"`
-	// HeadroomPercent is added on top of observed peak usage.
-	HeadroomPercent float64 `yaml:"headroom_percent"`
-	// Samples taken per scan, SampleInterval apart; the peak is used.
-	Samples        int           `yaml:"samples"`
-	SampleInterval time.Duration `yaml:"sample_interval"`
-	// MinCPUMillicores and MinMemoryMiB floor recommendations.
-	MinCPUMillicores int64 `yaml:"min_cpu_millicores"`
-	MinMemoryMiB     int64 `yaml:"min_memory_mib"`
-}
 
 // AWSAuditConfig configures the AWS scanner.
 type AWSAuditConfig struct {
@@ -212,21 +116,6 @@ type VLLMAuditConfig struct {
 	Endpoints []string `yaml:"endpoints"`
 }
 
-// GitHubAuditConfig configures reading GitHub Actions.
-type GitHubAuditConfig struct {
-	Repositories []string `yaml:"repositories"` // owner/name
-	// Token is usually ${GITHUB_TOKEN}, with read access to Actions.
-	Token string `yaml:"token"`
-	// URL is the API of GitHub Enterprise Server. Empty = github.com.
-	URL string `yaml:"url"`
-}
-
-// TrivyAuditConfig configures reading Trivy reports.
-type TrivyAuditConfig struct {
-	// Reports is a JSON report or a directory of them.
-	Reports string `yaml:"reports"`
-}
-
 // TelemetryConfig configures metrics and the optional cloud shipper.
 type TelemetryConfig struct {
 	MetricsListen string        `yaml:"metrics_listen"`
@@ -234,53 +123,17 @@ type TelemetryConfig struct {
 	CloudToken    string        `yaml:"cloud_token"`
 	ShipInterval  time.Duration `yaml:"ship_interval"`
 	ClusterName   string        `yaml:"cluster_name"`
-	// AnonymizeTeams hashes team names before shipping (default true).
-	AnonymizeTeams *bool `yaml:"anonymize_teams"`
 }
 
-// ShouldAnonymize reports whether team names are hashed before shipping.
-func (t TelemetryConfig) ShouldAnonymize() bool {
-	return t.AnonymizeTeams == nil || *t.AnonymizeTeams
-}
-
-// Default returns a configuration with safe defaults and no teams.
+// Default returns a configuration with safe defaults.
 func Default() *Config {
 	return &Config{
-		Proxy: ProxyConfig{
-			Listen:          ":8080",
-			DefaultUpstream: "openai",
-			MaxBodyBytes:    10 << 20,
-			UpstreamTimeout: 5 * time.Minute,
-			Cache: CacheConfig{
-				Enabled:       true,
-				TTL:           10 * time.Minute,
-				MaxEntries:    10000,
-				MaxEntryBytes: 1 << 20,
-			},
-		},
-		Upstreams: map[string]Upstream{
-			"openai": {Type: UpstreamOpenAI, BaseURL: "https://api.openai.com", APIKey: os.Getenv("OPENAI_API_KEY")},
-		},
 		Audit: AuditConfig{
 			Interval:             6 * time.Hour,
 			MinMonthlySavingsUSD: 1,
 			LookbackDays:         7,
 			VMIdleCPUPercent:     5,
 			DBIdleCPUPercent:     10,
-			Pricing: ComputePricing{
-				// Blended on-demand rates derived from general-purpose
-				// instances (m6i / n2 / s- droplets); override per cloud.
-				VCPUHourUSD:   0.031611,
-				GiBRAMHourUSD: 0.004237,
-			},
-			Kubernetes: K8sAuditConfig{
-				ExcludeNamespaces: []string{"kube-system", "kube-public", "kube-node-lease"},
-				HeadroomPercent:   25,
-				Samples:           1,
-				SampleInterval:    15 * time.Second,
-				MinCPUMillicores:  10,
-				MinMemoryMiB:      32,
-			},
 		},
 		Telemetry: TelemetryConfig{
 			MetricsListen: ":9090",
@@ -317,12 +170,16 @@ func Load(path string, explicit bool) (*Config, error) {
 // Parse decodes YAML into cfg after expanding ${VAR} references. Unknown
 // fields are rejected so typos do not silently disable a limit.
 func Parse(raw []byte, cfg *Config) error {
+	if err := rejectRemoved(raw); err != nil {
+		return err
+	}
 	expanded := os.Expand(string(raw), func(key string) string {
 		if key == "$" { // "$$" escapes a literal dollar sign
 			return "$"
 		}
 		return os.Getenv(key)
 	})
+	expanded, cfg.Ignored = dropRetired(expanded)
 	dec := yaml.NewDecoder(bytes.NewReader([]byte(expanded)))
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
@@ -339,6 +196,70 @@ func Parse(raw []byte, cfg *Config) error {
 	return nil
 }
 
+// removedKeys are top-level sections of the AI gateway, which was removed.
+// They are reported on their own, because ignoring them would leave people
+// believing that their budgets and rate limits still apply.
+var removedKeys = []string{"proxy", "upstreams", "teams"}
+
+func rejectRemoved(raw []byte) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil // reported by the strict decoder
+	}
+	var found []string
+	for _, k := range removedKeys {
+		if _, ok := doc[k]; ok {
+			found = append(found, k+":")
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the AI gateway has been removed from Torqbit; delete these sections, which no longer do anything: %s",
+		strings.Join(found, ", "))
+}
+
+// retiredAuditKeys are audit sections of the Kubernetes, GitHub Actions and
+// Trivy scanners, which were removed. Older quotas.yaml files have them, and
+// dropping them changes no result, so they are skipped with a warning.
+var retiredAuditKeys = []string{"kubernetes", "pricing", "github", "trivy"}
+
+// dropRetired removes retired sections from the document and names them.
+func dropRetired(doc string) (string, []string) {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(doc), &root); err != nil || len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return doc, nil // reported by the strict decoder
+	}
+	var audit *yaml.Node
+	top := root.Content[0].Content
+	for i := 0; i+1 < len(top); i += 2 {
+		if top[i].Value == "audit" && top[i+1].Kind == yaml.MappingNode {
+			audit = top[i+1]
+		}
+	}
+	if audit == nil {
+		return doc, nil
+	}
+	var dropped []string
+	kept := audit.Content[:0:0]
+	for i := 0; i+1 < len(audit.Content); i += 2 {
+		if k := audit.Content[i].Value; slices.Contains(retiredAuditKeys, k) {
+			dropped = append(dropped, "audit."+k)
+			continue
+		}
+		kept = append(kept, audit.Content[i], audit.Content[i+1])
+	}
+	if len(dropped) == 0 {
+		return doc, nil
+	}
+	audit.Content = kept
+	out, err := yaml.Marshal(&root)
+	if err != nil {
+		return doc, nil
+	}
+	return string(out), dropped
+}
+
 func markSet(set map[string]bool, prefix string, m map[string]any) {
 	for k, v := range m {
 		switch v := v.(type) {
@@ -352,9 +273,6 @@ func markSet(set map[string]bool, prefix string, m map[string]any) {
 }
 
 func (c *Config) applyEnv() {
-	if v := os.Getenv("TORQBIT_PROXY_LISTEN"); v != "" {
-		c.Proxy.Listen = v
-	}
 	if v := os.Getenv("TORQBIT_METRICS_LISTEN"); v != "" {
 		c.Telemetry.MetricsListen = v
 	}
@@ -382,17 +300,11 @@ func (c *Config) applyEnv() {
 	if c.Audit.LiteLLM.APIKey == "" {
 		c.Audit.LiteLLM.APIKey = os.Getenv("LITELLM_API_KEY")
 	}
-	if c.Audit.GitHub.Token == "" {
-		c.Audit.GitHub.Token = firstEnv("GITHUB_TOKEN", "GH_TOKEN")
-	}
 }
 
-// repository is owner/name; both end up in URLs and commands.
-var repository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
-
 func (a AuditConfig) validateSources() (errs []error) {
-	urls := map[string][]string{"audit.litellm.url": {a.LiteLLM.URL}, "audit.github.url": {a.GitHub.URL}, "audit.vllm.endpoints": a.VLLM.Endpoints}
-	for _, key := range []string{"audit.litellm.url", "audit.github.url", "audit.vllm.endpoints"} {
+	urls := map[string][]string{"audit.litellm.url": {a.LiteLLM.URL}, "audit.vllm.endpoints": a.VLLM.Endpoints}
+	for _, key := range []string{"audit.litellm.url", "audit.vllm.endpoints"} {
 		for _, v := range urls[key] {
 			if v == "" && key != "audit.vllm.endpoints" {
 				continue
@@ -401,11 +313,6 @@ func (a AuditConfig) validateSources() (errs []error) {
 			if u, err := url.Parse(v); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.User != nil {
 				errs = append(errs, fmt.Errorf("%s must be a URL such as http://host:4000, without a user name or query", key))
 			}
-		}
-	}
-	for _, r := range a.GitHub.Repositories {
-		if !repository.MatchString(r) || strings.HasSuffix(r, "/.") || strings.HasSuffix(r, "/..") {
-			errs = append(errs, fmt.Errorf("audit.github.repositories: %q must look like owner/name", r))
 		}
 	}
 	return errs
@@ -426,110 +333,10 @@ func (c *Config) Validate() error {
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("server.listen %q must be an address such as 127.0.0.1:8081", c.Server.Listen))
 	}
-	for name, u := range c.Upstreams {
-		switch u.Type {
-		case UpstreamOpenAI, UpstreamAzure, UpstreamGemini:
-		default:
-			errs = append(errs, fmt.Errorf("upstream %q: unknown type %q (want openai, azure or gemini)", name, u.Type))
-		}
-		if u.Type == UpstreamAzure && u.BaseURL == "" {
-			errs = append(errs, fmt.Errorf("upstream %q: azure requires base_url", name))
-		}
-	}
-	seenKeys := map[string]string{}
-	seenTeams := map[string]bool{}
-	for i, t := range c.Teams {
-		if t.Name == "" {
-			errs = append(errs, fmt.Errorf("teams[%d]: name is required", i))
-			continue
-		}
-		if seenTeams[t.Name] {
-			errs = append(errs, fmt.Errorf("team %q defined twice", t.Name))
-		}
-		seenTeams[t.Name] = true
-		for _, k := range t.Keys {
-			if strings.TrimSpace(k) == "" {
-				continue // reported by ValidateGateway; audits do not need team keys
-			}
-			if other, dup := seenKeys[k]; dup {
-				errs = append(errs, fmt.Errorf("team %q reuses a key already assigned to team %q", t.Name, other))
-			}
-			seenKeys[k] = t.Name
-		}
-		up := t.Upstream
-		if up == "" {
-			up = c.Proxy.DefaultUpstream
-		}
-		if len(c.Upstreams) > 0 {
-			if _, ok := c.Upstreams[up]; !ok {
-				errs = append(errs, fmt.Errorf("team %q: upstream %q is not defined", t.Name, up))
-			}
-		}
-		models := map[string]bool{}
-		for _, m := range t.Models {
-			if m.Model == "" {
-				errs = append(errs, fmt.Errorf("team %q: model entry without a model name", t.Name))
-			}
-			if models[m.Model] {
-				errs = append(errs, fmt.Errorf("team %q: model %q listed twice", t.Name, m.Model))
-			}
-			models[m.Model] = true
-			if m.TPM < 0 || m.TPH < 0 || m.MonthlyBudgetUSD < 0 {
-				errs = append(errs, fmt.Errorf("team %q model %q: limits must be >= 0", t.Name, m.Model))
-			}
-			if m.FallbackDeployment == m.Model && m.Model != "" {
-				errs = append(errs, fmt.Errorf("team %q model %q: fallback points to itself", t.Name, m.Model))
-			}
-			if m.Upstream != "" {
-				if _, ok := c.Upstreams[m.Upstream]; !ok {
-					errs = append(errs, fmt.Errorf("team %q model %q: upstream %q is not defined", t.Name, m.Model, m.Upstream))
-				}
-			}
-		}
-	}
 	errs = append(errs, c.Audit.validateSources()...)
-	k := c.Audit.Kubernetes
-	if k.HeadroomPercent < 0 || k.HeadroomPercent > 500 {
-		errs = append(errs, fmt.Errorf("audit.kubernetes.headroom_percent must be between 0 and 500"))
-	}
-	if c.Audit.Pricing.VCPUHourUSD < 0 || c.Audit.Pricing.GiBRAMHourUSD < 0 {
-		errs = append(errs, fmt.Errorf("audit.pricing values must be >= 0"))
-	}
 	if c.Telemetry.CloudURL != "" && !strings.HasPrefix(c.Telemetry.CloudURL, "https://") &&
 		!strings.HasPrefix(c.Telemetry.CloudURL, "http://localhost") && !strings.HasPrefix(c.Telemetry.CloudURL, "http://127.0.0.1") {
 		errs = append(errs, fmt.Errorf("telemetry.cloud_url must use https"))
 	}
 	return errors.Join(errs...)
-}
-
-// ValidateGateway adds checks that only matter when serving traffic.
-func (c *Config) ValidateGateway() error {
-	var errs []error
-	for _, t := range c.Teams {
-		if len(t.Keys) == 0 {
-			errs = append(errs, fmt.Errorf("team %q has no keys", t.Name))
-		}
-		for _, k := range t.Keys {
-			if strings.TrimSpace(k) == "" {
-				errs = append(errs, fmt.Errorf("team %q: empty key (unset environment variable?)", t.Name))
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// Quota returns the quota for (team, model), falling back to the team default.
-func (t *Team) Quota(model string) (ModelQuota, bool) {
-	for _, m := range t.Models {
-		if strings.EqualFold(m.Model, model) {
-			return m, true
-		}
-	}
-	if t.Default != nil {
-		q := *t.Default
-		q.Model = model
-		q.FallbackDeployment = "" // a default fallback could loop; require it per model
-		return q, true
-	}
-	return ModelQuota{Model: model}, false
 }

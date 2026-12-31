@@ -144,7 +144,7 @@ export function Pager({ offset, size, total, to }: { offset: number; size: numbe
 
 export function Terminal({ text }: { text: string }) {
   return (
-    <pre className="rounded-md bg-muted px-4 py-3 font-mono text-[12px] leading-5 wrap-anywhere whitespace-pre-wrap shadow-field" tabIndex={0}>
+    <pre className="rounded-md bg-muted px-4 py-3 font-mono text-[13px] leading-5 wrap-anywhere whitespace-pre-wrap shadow-field" tabIndex={0}>
       {text.split("\n").map((line, i) => (
         <code key={i} className={cn("text-[1em]", line.startsWith("#") && "text-[#5e5f6e]")}>
           {line + "\n"}

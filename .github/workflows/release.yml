@@ -141,7 +141,7 @@ jobs:
           retention-days: 7
 
   # One job per platform, in parallel. Each cold build compiles the whole
-  # dependency tree (Kubernetes, AWS, Azure and Google Cloud SDKs) for its
+  # dependency tree (AWS, Azure and Google Cloud SDKs) for its
   # OS/CPU, about 3.5 minutes on a 2-CPU runner; one after another, six took
   # over 20 minutes. Each platform also keeps its own build cache, keyed by
   # go.sum, so later releases mostly skip recompiling the dependencies.

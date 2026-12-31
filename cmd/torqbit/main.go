@@ -1,8 +1,7 @@
 // Command torqbit is a privacy-first FinOps and AI cost control agent.
 //
 //	torqbit audit   one-shot read-only infrastructure waste audit
-//	torqbit proxy   AI token gateway with quotas, fallback and caching
-//	torqbit serve   gateway + periodic audits + Prometheus metrics
+//	torqbit serve   periodic audits + Prometheus metrics on :9090 (+ web interface on 127.0.0.1:8081)
 //	torqbit license show the enterprise license
 //	torqbit version print version information
 package main
@@ -20,8 +19,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +29,6 @@ import (
 	"github.com/torqbit/torqbit/internal/auth"
 	"github.com/torqbit/torqbit/internal/config"
 	"github.com/torqbit/torqbit/internal/ext"
-	"github.com/torqbit/torqbit/internal/gateway"
 	"github.com/torqbit/torqbit/internal/license"
 	"github.com/torqbit/torqbit/internal/pricing"
 	"github.com/torqbit/torqbit/internal/rules"
@@ -59,8 +55,7 @@ Usage:
 
 Commands:
   audit     Find idle and over-provisioned resources (read-only)
-  proxy     Run the AI token gateway (OpenAI / Azure OpenAI / Gemini compatible)
-  serve     Run the gateway, periodic audits and /metrics together
+  serve     Run periodic audits, /metrics (:9090) and the web interface (127.0.0.1:8081)
   license   Show the enterprise license status
   version   Print version information
 
@@ -83,8 +78,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "audit":
 		return cmdAudit(ctx, args[1:], stdout, stderr)
-	case "proxy":
-		err = cmdProxy(ctx, args[1:], stderr)
 	case "serve":
 		err = cmdServe(ctx, args[1:], stderr)
 	case "license":
@@ -140,6 +133,10 @@ func (c *common) load() (*config.Config, *slog.Logger, error) {
 		return nil, nil, err
 	}
 	slog.SetDefault(log)
+	if len(cfg.Ignored) > 0 {
+		log.Warn("config: Torqbit no longer audits Kubernetes, GitHub Actions or Trivy reports; these settings are ignored and can be deleted",
+			"file", path, "settings", strings.Join(cfg.Ignored, ", "))
+	}
 	return cfg, log, nil
 }
 
@@ -169,12 +166,10 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var c common
 	c.register(fs, "warn")
 	demo := fs.Bool("demo", false, "use a realistic built-in dataset instead of live APIs")
-	providers := fs.String("providers", "", "comma-separated providers: k8s,aws,gcp,azure,do,litellm,vllm,github,trivy (default: auto-detect credentials)")
+	providers := fs.String("providers", "", "comma-separated providers: aws,gcp,azure,do,litellm,vllm (default: auto-detect credentials)")
 	output := fs.String("output", "table", "output format: table, json or markdown")
-	patches := fs.Bool("generate-patches", false, "include unified YAML diffs for Kubernetes and CLI commands for clouds")
-	patchDir := fs.String("patch-dir", "", "also write patches and remediation.sh into this directory")
-	namespaces := fs.String("namespaces", "", "comma-separated Kubernetes namespaces to audit (default all)")
-	kubeconfig := fs.String("kubeconfig", "", "path to kubeconfig (default in-cluster, then $KUBECONFIG / ~/.kube/config)")
+	patches := fs.Bool("generate-patches", false, "include remediation.sh, the CLI commands that apply the savings")
+	patchDir := fs.String("patch-dir", "", "also write remediation.sh into this directory")
 	minSavings := fs.Float64("min-savings", -1, "hide findings saving less than this many USD/month (default from config)")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-provider scan timeout")
 	dataDir := fs.String("data-dir", "", "also store findings in this directory (default $TORQBIT_DATA_DIR or server.data_dir; empty = do not store)")
@@ -193,12 +188,6 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
-	}
-	if *kubeconfig != "" {
-		cfg.Audit.Kubernetes.Kubeconfig = *kubeconfig
-	}
-	if *namespaces != "" {
-		cfg.Audit.Kubernetes.Namespaces = splitList(*namespaces)
 	}
 	if *minSavings >= 0 {
 		cfg.Audit.MinMonthlySavingsUSD = *minSavings
@@ -231,7 +220,7 @@ func cmdAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			list = cfg.Audit.Providers
 		}
 		explicit = len(list) > 0
-		scanners, err = buildScanners(cfg, list, nil, engine, log)
+		scanners, err = buildScanners(cfg, list, engine, log)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 2
@@ -279,8 +268,7 @@ func newEngine(cfg *config.Config, demo bool, log *slog.Logger) (*audit.Engine, 
 	if err != nil {
 		return nil, err
 	}
-	opts := audit.EngineOptions{Rules: set, ModelPrices: pricing.NewTable(cfg.ModelPricing), Logger: log,
-		K8sPricing: audit.K8sPricing{VCPUHourUSD: cfg.Audit.Pricing.VCPUHourUSD, GiBHourUSD: cfg.Audit.Pricing.GiBRAMHourUSD}}
+	opts := audit.EngineOptions{Rules: set, ModelPrices: pricing.NewTable(cfg.ModelPricing), Logger: log}
 	if demo {
 		opts.ModelPrices = nil
 	} else {
@@ -319,20 +307,16 @@ func demoScanners(engine *audit.Engine) []audit.Scanner {
 
 // buildScanners maps provider names to scanners. An empty list means every
 // provider, each gated by credential auto-detection.
-func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, engine *audit.Engine, log *slog.Logger) ([]audit.Scanner, error) {
+func buildScanners(cfg *config.Config, names []string, engine *audit.Engine, log *slog.Logger) ([]audit.Scanner, error) {
 	all := len(names) == 0
 	if all {
-		names = []string{"k8s", "aws", "gcp", "azure", "do"}
+		names = []string{"aws", "gcp", "azure", "do"}
 		// Reports list these only once they are configured.
-		for n, on := range map[string]bool{"litellm": cfg.Audit.LiteLLM.URL != "", "vllm": len(cfg.Audit.VLLM.Endpoints) > 0,
-			"github": len(cfg.Audit.GitHub.Repositories) > 0, "trivy": cfg.Audit.Trivy.Reports != ""} {
-			if on {
-				names = append(names, n)
-			}
+		if cfg.Audit.LiteLLM.URL != "" {
+			names = append(names, "litellm")
 		}
-		slices.Sort(names[5:])
-		if ai != nil {
-			names = append(names, "ai")
+		if len(cfg.Audit.VLLM.Endpoints) > 0 {
+			names = append(names, "vllm")
 		}
 	}
 	var out []audit.Scanner
@@ -341,8 +325,6 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, e
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
 		switch n {
-		case "kubernetes", "kube":
-			n = "k8s"
 		case "digitalocean":
 			n = "do"
 		}
@@ -351,8 +333,6 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, e
 		}
 		seen[n] = true
 		switch n {
-		case "k8s":
-			add(audit.NewK8sScanner(cfg.Audit.Kubernetes, log))
 		case "aws":
 			add(audit.NewAWSScanner(cfg.Audit, log))
 		case "gcp":
@@ -365,35 +345,31 @@ func buildScanners(cfg *config.Config, names []string, ai audit.AIUsageSource, e
 			add(audit.NewLiteLLMCollector(cfg.Audit, log))
 		case "vllm":
 			add(audit.NewVLLMCollector(cfg.Audit))
-		case "github":
-			add(audit.NewGitHubCollector(cfg.Audit, log))
-		case "trivy":
-			add(audit.NewTrivyCollector(cfg.Audit))
+		case "k8s", "kubernetes", "kube", "github", "trivy":
+			return nil, fmt.Errorf("provider %q is no longer supported: Torqbit now audits clouds and AI deployments only", n)
 		case "ai":
-			add(audit.NewAICollector(ai))
+			return nil, fmt.Errorf("provider \"ai\" was the built-in AI gateway, which has been removed; use litellm or vllm instead")
 		default:
-			return nil, fmt.Errorf("unknown provider %q (want k8s, aws, gcp, azure, do, litellm, vllm, github, trivy)", n)
+			return nil, fmt.Errorf("unknown provider %q (want aws, gcp, azure, do, litellm, vllm)", n)
 		}
 	}
 	return out, nil
 }
 
 // ---------------------------------------------------------------------------
-// proxy & serve
+// serve
 // ---------------------------------------------------------------------------
 
 type agent struct {
 	cfg     *config.Config
 	log     *slog.Logger
-	gw      *gateway.Gateway
-	limiter *gateway.SlidingWindowLimiter
 	metrics *telemetry.Metrics
 	shipper *telemetry.Shipper
 	demo    bool
 	engine  *audit.Engine
-	license *license.Manager // nil for proxy
-	api     http.Handler     // nil without a data directory
-	store   *store.Store     // nil without a data directory
+	license *license.Manager
+	api     http.Handler // nil without a data directory
+	store   *store.Store // nil without a data directory
 }
 
 func setup(c common) (*agent, error) {
@@ -401,64 +377,12 @@ func setup(c common) (*agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cfg.ValidateGateway(); err != nil {
-		return nil, err
-	}
-	rt := &agent{cfg: cfg, log: log, limiter: gateway.NewSlidingWindowLimiter(), metrics: telemetry.NewMetrics(version)}
-	if p := cfg.Proxy.StateFile; p != "" {
-		if f, err := os.Open(p); err == nil {
-			if err := rt.limiter.LoadState(f); err != nil {
-				log.Warn("ignoring unreadable limiter state", "path", p, "err", err)
-			}
-			f.Close()
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("open state file: %w", err)
-		}
-	}
+	rt := &agent{cfg: cfg, log: log, metrics: telemetry.NewMetrics(version)}
 	rt.shipper = telemetry.NewShipper(telemetry.ShipperConfig{
 		URL: cfg.Telemetry.CloudURL, Token: cfg.Telemetry.CloudToken, Cluster: cfg.Telemetry.ClusterName,
-		Version: version, Interval: cfg.Telemetry.ShipInterval, Anonymize: cfg.Telemetry.ShouldAnonymize(), Logger: log,
+		Version: version, Interval: cfg.Telemetry.ShipInterval, Logger: log,
 	})
-	recorders := gateway.MultiRecorder{rt.metrics}
-	if rt.shipper != nil {
-		recorders = append(recorders, rt.shipper)
-	}
-	var cache *gateway.Cache
-	if cc := cfg.Proxy.Cache; cc.Enabled {
-		cache = gateway.NewCache(cc.TTL, cc.MaxEntries, cc.MaxEntryBytes)
-	}
-	rt.gw, err = gateway.New(gateway.Options{
-		Config: cfg, Limiter: rt.limiter, Cache: cache, Prices: pricing.NewTable(cfg.ModelPricing), Recorder: recorders, Logger: log,
-	})
-	if err != nil {
-		return nil, err
-	}
-	rt.metrics.Registry().MustRegister(telemetry.NewUsageCollector(rt.limiter.Snapshot))
-	for name, u := range cfg.Upstreams {
-		if u.APIKey == "" {
-			log.Warn("upstream has no api_key; requests to it will fail", "upstream", name)
-		}
-	}
 	return rt, nil
-}
-
-func cmdProxy(ctx context.Context, args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var c common
-	c.register(fs, "info")
-	listen := fs.String("listen", "", "gateway listen address (default from config, :8080)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	rt, err := setup(c)
-	if err != nil {
-		return err
-	}
-	if *listen != "" {
-		rt.cfg.Proxy.Listen = *listen
-	}
-	return rt.serve(ctx, false)
 }
 
 func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
@@ -466,7 +390,6 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	var c common
 	c.register(fs, "info")
-	listen := fs.String("listen", "", "gateway listen address (default from config, :8080)")
 	metricsListen := fs.String("metrics-listen", "", "metrics listen address (default from config, :9090)")
 	interval := fs.Duration("audit-interval", 0, "time between audits (default from config, 6h)")
 	providers := fs.String("providers", "", "comma-separated providers to audit (default auto-detect)")
@@ -478,9 +401,6 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	rt, err := setup(c)
 	if err != nil {
 		return err
-	}
-	if *listen != "" {
-		rt.cfg.Proxy.Listen = *listen
 	}
 	if *metricsListen != "" {
 		rt.cfg.Telemetry.MetricsListen = *metricsListen
@@ -522,21 +442,20 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 		})
 	}
 	rt.license = license.Open(rt.cfg.Server.LicenseFile, rt.log)
-	return rt.serve(ctx, true)
+	return rt.serve(ctx)
 }
 
-func (rt *agent) serve(ctx context.Context, withAudit bool) error {
+func (rt *agent) serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
 	errc := make(chan error, 4)
 
-	gwSrv := &http.Server{Addr: rt.cfg.Proxy.Listen, Handler: rt.gw, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", rt.metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	var latest auditHolder
-	servers := []*http.Server{gwSrv}
+	var servers []*http.Server
 	if rt.api == nil {
 		mux.HandleFunc("GET /torqbit/v1/audit", latest.serveHTTP)
 	} else {
@@ -563,25 +482,18 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 			}
 		}(s, ln)
 	}
-	rt.log.Info("torqbit started", "version", version, "gateway", rt.cfg.Proxy.Listen, "metrics", rt.cfg.Telemetry.MetricsListen,
-		"teams", len(rt.cfg.Teams), "audit", withAudit)
+	rt.log.Info("torqbit started", "version", version, "metrics", rt.cfg.Telemetry.MetricsListen)
 
 	if rt.shipper != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.shipper.Run(ctx) }()
 	}
-	if rt.cfg.Proxy.StateFile != "" {
-		wg.Add(1)
-		go func() { defer wg.Done(); rt.persistLoop(ctx) }()
-	}
 	if rt.license != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); rt.license.Run(ctx) }()
 	}
-	if withAudit {
-		wg.Add(1)
-		go func() { defer wg.Done(); rt.auditLoop(ctx, &latest) }()
-	}
+	wg.Add(1)
+	go func() { defer wg.Done(); rt.auditLoop(ctx, &latest) }()
 
 	var runErr error
 	select {
@@ -596,7 +508,6 @@ func (rt *agent) serve(ctx context.Context, withAudit bool) error {
 		_ = s.Shutdown(sctx)
 	}
 	wg.Wait()
-	rt.saveState()
 	return runErr
 }
 
@@ -611,14 +522,6 @@ func isLoopback(addr string) bool {
 }
 
 func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
-	aiSource := audit.AIUsageFunc(func() []audit.AIUsageStat {
-		var out []audit.AIUsageStat
-		for _, u := range rt.gw.AIUsage() {
-			out = append(out, audit.AIUsageStat{Team: u.Team, Model: u.Model, Requests: u.Requests,
-				PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CostUSD: u.MonthSpendUSD, Since: u.Since})
-		}
-		return out
-	})
 	var scanners []audit.Scanner
 	explicit := len(rt.cfg.Audit.Providers) > 0
 	if rt.demo {
@@ -629,12 +532,8 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 			}
 		}
 	} else {
-		names := rt.cfg.Audit.Providers
-		if explicit {
-			names = append(append([]string{}, names...), "ai")
-		}
 		var err error
-		if scanners, err = buildScanners(rt.cfg, names, aiSource, rt.engine, rt.log); err != nil {
+		if scanners, err = buildScanners(rt.cfg, rt.cfg.Audit.Providers, rt.engine, rt.log); err != nil {
 			rt.log.Error("audit disabled", "err", err)
 			return
 		}
@@ -669,43 +568,6 @@ func (rt *agent) auditLoop(ctx context.Context, latest *auditHolder) {
 		case <-ctx.Done():
 			return
 		case <-time.After(interval):
-		}
-	}
-}
-
-func (rt *agent) persistLoop(ctx context.Context) {
-	t := time.NewTicker(30 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			rt.saveState()
-		}
-	}
-}
-
-// saveState writes the limiter state atomically (temp file + rename).
-func (rt *agent) saveState() {
-	p := rt.cfg.Proxy.StateFile
-	if p == "" {
-		return
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".torqbit-state-*")
-	if err != nil {
-		rt.log.Warn("cannot save limiter state", "err", err)
-		return
-	}
-	defer os.Remove(tmp.Name())
-	if err := rt.limiter.SaveState(tmp); err != nil {
-		tmp.Close()
-		rt.log.Warn("cannot save limiter state", "err", err)
-		return
-	}
-	if err := tmp.Close(); err == nil {
-		if err := os.Rename(tmp.Name(), p); err != nil {
-			rt.log.Warn("cannot save limiter state", "err", err)
 		}
 	}
 }

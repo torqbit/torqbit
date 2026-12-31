@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ago, byImportance, count, label, measure, saving, usd } from "./format.ts";
+import { ago, byImportance, count, label, measure, saving, short, usd } from "./format.ts";
 
 test("money", () => {
   assert.equal(usd(11836.36), "$11,836");
@@ -21,6 +21,11 @@ test("ages", () => {
   assert.equal(ago("2026-01-10T11:15:00Z", now), "45 min ago");
   assert.equal(ago("2026-01-10T11:00:00Z", now), "1 hour ago");
   assert.equal(ago("2026-01-07T12:00:00Z", now), "3 days ago");
+  assert.equal(short("2026-01-10T11:59:40Z", now), "now");
+  assert.equal(short("2026-01-10T11:15:00Z", now), "45m");
+  assert.equal(short("2026-01-09T12:00:00Z", now), "24h");
+  assert.equal(short("2026-01-07T12:00:00Z", now), "3d");
+  assert.equal(short("2025-12-01T12:00:00Z", now), "5w");
 });
 
 test("measurements", () => {

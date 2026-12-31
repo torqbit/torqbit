@@ -37,8 +37,8 @@ func TestAuditStoresFindingsOnlyWithDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fs) != 33 {
-		t.Errorf("%d open findings, want the 33 in the report", len(fs))
+	if len(fs) != 22 {
+		t.Errorf("%d open findings, want the 22 in the report", len(fs))
 	}
 	var total float64
 	for _, f := range fs {
@@ -47,8 +47,8 @@ func TestAuditStoresFindingsOnlyWithDataDir(t *testing.T) {
 			t.Errorf("incomplete finding %+v", f)
 		}
 	}
-	if total < 11836.35 || total > 11836.37 {
-		t.Errorf("stored savings %.2f, report says 11,836.36", total)
+	if total < 6016.77 || total > 6016.79 {
+		t.Errorf("stored savings %.2f, report says 6,016.78", total)
 	}
 }
 

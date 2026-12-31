@@ -78,7 +78,7 @@ paths:
           schema: { $ref: "#/components/schemas/FindingStatus" }
         - name: area
           in: query
-          description: Area of the rule, for example cloud, k8s or ai.
+          description: Area of the rule, cloud or ai.
           schema: { type: string }
         - name: severity
           in: query
@@ -321,10 +321,10 @@ components:
         expires_at: { type: string, format: date-time }
     FindingStatus: { type: string, enum: [open, snoozed, muted, resolved] }
     Severity: { type: string, enum: [low, medium, high] }
-    ResourceKind: { type: string, enum: [vm, volume, database, container, node, ai-usage, ai-model, ai-key, ci-job, security-scan] }
+    ResourceKind: { type: string, enum: [vm, volume, database, ai-usage, ai-model, ai-key, blob-container] }
     ResourceRef:
       type: object
-      required: [id, kind, type, external_id, name, source, account, region, namespace, owner, team]
+      required: [id, kind, type, external_id, name, source, account, region, owner, team]
       properties:
         id: { type: string }
         kind: { $ref: "#/components/schemas/ResourceKind" }
@@ -334,7 +334,6 @@ components:
         source: { type: string }
         account: { type: string }
         region: { type: string }
-        namespace: { type: string }
         owner: { type: string }
         team: { type: string }
     Finding:

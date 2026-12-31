@@ -1,117 +1,16 @@
 # Torqbit configuration example.
 #
-# Values like ${OPENAI_API_KEY} are read from the environment at startup, so
-# secrets stay in Kubernetes Secrets / your vault rather than in this file.
+# Values like ${DIGITALOCEAN_TOKEN} are read from the environment at startup,
+# so secrets stay in Kubernetes Secrets / your vault rather than in this file.
 # Write $$ for a literal dollar sign. Unknown keys are rejected so a typo can
-# never silently disable a limit.
+# never silently change a setting.
 #
 # Load order: --config flag, then $TORQBIT_CONFIG, then ./quotas.yaml.
 # Durations use Go syntax: 30s, 10m, 6h.
 
-# ---------------------------------------------------------------------------
-# AI token gateway (`torqbit proxy` / `torqbit serve`)
-# ---------------------------------------------------------------------------
-proxy:
-  listen: ":8080"
-  # Upstream used by teams that do not name one.
-  default_upstream: openai
-  # Largest accepted request body.
-  max_body_bytes: 10485760
-  # Upper bound for waiting on upstream response headers.
-  upstream_timeout: 5m
-  # Persist month-to-date spend so budgets survive restarts. Point this at a
-  # PersistentVolume in Kubernetes; leave empty to keep state in memory only.
-  state_file: ""
-  cache:
-    # Exact-match cache: identical requests (same team, model, messages and
-    # parameters) are answered from memory without calling the provider.
-    enabled: true
-    ttl: 10m
-    max_entries: 10000
-    max_entry_bytes: 1048576
-    # Only cache requests with temperature: 0.
-    deterministic_only: false
-    # Keep false so one team never receives another team's cached response.
-    shared_across_teams: false
-
-# Providers the gateway forwards to. Clients authenticate to Torqbit with a
-# team key; Torqbit swaps it for the provider key below.
-upstreams:
-  openai:
-    type: openai
-    base_url: https://api.openai.com
-    api_key: ${OPENAI_API_KEY}
-  azure:
-    type: azure
-    # https://<resource>.openai.azure.com
-    base_url: https://acme-prod.openai.azure.com
-    api_key: ${AZURE_OPENAI_API_KEY}
-    # Used when the client does not pass ?api-version=
-    api_version: "2024-10-21"
-  gemini:
-    # Gemini's OpenAI-compatible endpoint.
-    type: gemini
-    base_url: https://generativelanguage.googleapis.com
-    api_key: ${GEMINI_API_KEY}
-    # Set to false if an upstream rejects stream_options.include_usage;
-    # streamed tokens are then estimated (~4 chars per token).
-    inject_stream_usage: true
-
-# Teams identify themselves with `X-Torqbit-Key: <key>` or
-# `Authorization: Bearer <key>` (Azure SDKs: `api-key: <key>`).
-#
-# Per (team, model) limits; 0 or omitted means unlimited:
-#   tpm                 tokens per minute (sliding window)
-#   tph                 tokens per hour (sliding window)
-#   monthly_budget_usd  spend cap for the calendar month (UTC)
-#   fallback_deployment model to use instead when any limit is hit; the
-#                       response carries `X-Torqbit-Fallback`. Without it the
-#                       caller gets HTTP 429 with a JSON error and Retry-After.
-#   upstream            route this model to a different upstream
-#   pricing_model       price entry for an Azure deployment with a custom name
-teams:
-  - name: search
-    keys: ["${TEAM_SEARCH_KEY}"]
-    upstream: openai
-    models:
-      - model: gpt-4o
-        tpm: 200000
-        tph: 5000000
-        monthly_budget_usd: 2500
-        fallback_deployment: gpt-4o-mini
-      - model: gpt-4o-mini
-        tpm: 1000000
-        monthly_budget_usd: 500
-
-  - name: support-bot
-    keys: ["${TEAM_SUPPORT_KEY}"]
-    upstream: azure
-    models:
-      # Azure deployment names are used as the model name.
-      - model: prod-gpt4o
-        pricing_model: gpt-4o
-        tpm: 150000
-        monthly_budget_usd: 4000
-        fallback_deployment: prod-gpt4o-mini
-      - model: prod-gpt4o-mini
-        pricing_model: gpt-4o-mini
-        tpm: 600000
-        # Last resort: route to Gemini when Azure capacity is exhausted.
-        fallback_deployment: gemini-2.0-flash
-      - model: gemini-2.0-flash
-        upstream: gemini
-        tpm: 1000000
-        monthly_budget_usd: 300
-
-  - name: data-science
-    keys: ["${TEAM_DATA_KEY}"]
-    # Applies to any model this team calls without its own entry.
-    default:
-      tpm: 50000
-      monthly_budget_usd: 200
-
-# USD per million tokens. Built-in defaults cover common OpenAI and Gemini
-# models; add negotiated rates or new models here.
+# USD per million tokens, used by the AI rules to price LiteLLM usage.
+# Built-in defaults cover common OpenAI and Gemini models; add negotiated
+# rates or new models here.
 model_pricing:
   gpt-4o:
     input_per_mtok: 2.50
@@ -126,8 +25,8 @@ model_pricing:
 audit:
   # How often `serve` re-runs the audit.
   interval: 6h
-  # Empty = auto-detect credentials for k8s, aws, gcp, azure and do, plus the
-  # sources configured below (litellm, vllm, github, trivy).
+  # Empty = auto-detect credentials for aws, gcp, azure and do, plus the AI
+  # sources configured below (litellm, vllm).
   providers: []
   # Hide findings that save less than this per month.
   min_monthly_savings_usd: 1
@@ -137,27 +36,6 @@ audit:
   vm_idle_cpu_percent: 5
   # Flag databases whose average CPU is below this.
   db_idle_cpu_percent: 10
-  # Blended on-demand price used for Kubernetes requests math. Defaults
-  # approximate general-purpose instances; use your effective rates
-  # (after discounts / savings plans) for accurate numbers.
-  pricing:
-    vcpu_hour_usd: 0.031611
-    gib_ram_hour_usd: 0.004237
-  kubernetes:
-    # Empty = in-cluster service account, then $KUBECONFIG / ~/.kube/config.
-    kubeconfig: ""
-    # Empty = all namespaces.
-    namespaces: []
-    exclude_namespaces: [kube-system, kube-public, kube-node-lease]
-    # Safety margin above observed peak usage, to avoid OOMKills and
-    # throttling. Raise it for spiky workloads.
-    headroom_percent: 25
-    # metrics-server returns point-in-time usage. Take several samples per
-    # audit; `serve` additionally keeps a rolling 24h peak across audits.
-    samples: 1
-    sample_interval: 15s
-    min_cpu_millicores: 10
-    min_memory_mib: 32
   aws:
     # Empty = the SDK default region; ["all"] = every enabled region.
     regions: [us-east-1]
@@ -182,14 +60,6 @@ audit:
   #   api_key: ${LITELLM_API_KEY}
   # vllm:
   #   endpoints: [http://vllm:8000] # /metrics is added
-  # github:
-  #   repositories: [acme/shop]
-  #   # Fine-grained token with read access to Actions (and Metadata).
-  #   token: ${GITHUB_TOKEN}
-  #   # url: https://github.example.com/api/v3 # GitHub Enterprise Server
-  # trivy:
-  #   # A report written by `trivy ... --format json`, or a directory of them.
-  #   reports: /var/lib/trivy-reports
 
 # ---------------------------------------------------------------------------
 # Telemetry
@@ -197,15 +67,13 @@ audit:
 telemetry:
   # Prometheus /metrics (also serves /torqbit/v1/audit with the last audit).
   metrics_listen: ":9090"
-  # Optional Torqbit Cloud. Only aggregated counts, token totals and USD
-  # figures are sent - never prompts, completions, keys or resource names.
+  # Optional Torqbit Cloud. Only audit totals (counts and USD figures) are
+  # sent - never keys, resource names, IDs or namespaces.
   # Prefer the TORQBIT_CLOUD_URL / TORQBIT_CLOUD_TOKEN environment variables.
   cloud_url: ""
   cloud_token: ""
   ship_interval: 1m
   cluster_name: ""
-  # Team names are HMAC-hashed before shipping.
-  anonymize_teams: true
 
 # ---------------------------------------------------------------------------
 # Findings store, API, rules and license

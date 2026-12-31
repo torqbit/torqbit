@@ -51,7 +51,7 @@ func evalUncached(e *Engine, rule *rules.Rule, rs []*Resource) []WasteFinding {
 			f.Reason = fmt.Sprintf("Prompts average %.0f tokens and prefix caching is off, so the server computes a repeated start of a prompt again for every request. Caching it frees GPU time.", prompt)
 			f.Actions = e.fix(rule, "vllm", map[string]string{"model": r.Name})
 		default:
-			continue // Torqbit's own gateway does not count cached tokens
+			continue
 		}
 		out = append(out, f)
 	}

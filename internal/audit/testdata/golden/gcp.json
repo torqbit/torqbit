@@ -73,6 +73,10 @@
   "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
   "monthly_cost_usd": 25,
   "monthly_savings_usd": 25,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 250
+  },
   "actions": [
    {
     "kind": "cli",
@@ -98,6 +102,10 @@
   "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
   "monthly_cost_usd": 170,
   "monthly_savings_usd": 170,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 1000
+  },
   "actions": [
    {
     "kind": "cli",
@@ -123,6 +131,10 @@
   "reason": "Disk has no attached VM; a snapshot is far cheaper and keeps the data.",
   "monthly_cost_usd": 4,
   "monthly_savings_usd": 4,
+  "metrics": {
+   "attached": 0,
+   "size_gib": 100
+  },
   "actions": [
    {
     "kind": "cli",

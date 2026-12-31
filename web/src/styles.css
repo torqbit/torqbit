@@ -9,15 +9,15 @@
   --font-mono: "Fragment Mono", ui-monospace, monospace;
   --font-weight-medium: 500;
 
-  --text-xs: 11px;
+  --text-xs: 12px;
   --text-xs--line-height: 16px;
-  --text-sm: 13px;
-  --text-sm--line-height: 18px;
-  --text-lg: 17px;
-  --text-lg--line-height: 24px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-lg: 18px;
+  --text-lg--line-height: 26px;
   --text-lg--letter-spacing: -0.01em;
-  --text-2xl: 24px;
-  --text-2xl--line-height: 32px;
+  --text-2xl: 26px;
+  --text-2xl--line-height: 34px;
 
   --radius-md: 6px;
   --radius-lg: 8px;
@@ -33,6 +33,10 @@
   --color-border: #0000000f;
   --color-ring: #372f35;
   --color-off: #9394a1;
+  /* Marks where you are: the selected finding and the current page's count. */
+  --color-accent: #3b5bdb;
+  --color-accent-soft: #eef2ff;
+  --color-accent-foreground: #2f49b5;
   /* Text is darker than in the design, which is hard to read at this size. */
   --color-danger: #ef4444;
   --color-danger-foreground: #b91c1c;
@@ -48,6 +52,7 @@
   --shadow-outline: 0 0 0 1px #00000014, 0 1px 0 #00000005, 0 2px 3px -1px #00000014;
   --shadow-field: 0 0 1px #0000001c, 0 0 0 1px #0000001c;
   --shadow-badge: 0 2px 0 -1px #0000000a;
+  --shadow-raised: 0 0 0 1px #0000000d, 0 1px 2px #0000000f, 0 2px 6px -2px #0000000f;
 }
 
 @layer base {

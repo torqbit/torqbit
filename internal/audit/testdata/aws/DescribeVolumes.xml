@@ -1,5 +1,6 @@
 <DescribeVolumesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><volumeSet>
-<item><volumeId>vol-gp2</volumeId><volumeType>gp2</volumeType><size>1000</size><createTime>{{daysAgo 142}}</createTime><tagSet><item><key>Name</key><value>old data</value></item></tagSet></item>
-<item><volumeId>vol-io1</volumeId><volumeType>io1</volumeType><size>200</size><iops>4000</iops><createTime>{{daysAgo 61}}</createTime></item>
-<item><volumeId>vol-ignored</volumeId><volumeType>gp3</volumeType><size>500</size><createTime>{{daysAgo 61}}</createTime><tagSet><item><key>torqbit.io/ignore</key><value>true</value></item></tagSet></item>
+<item><volumeId>vol-gp2</volumeId><status>available</status><volumeType>gp2</volumeType><size>1000</size><createTime>{{daysAgo 142}}</createTime><tagSet><item><key>Name</key><value>old data</value></item></tagSet></item>
+<item><volumeId>vol-io1</volumeId><status>available</status><volumeType>io1</volumeType><size>200</size><iops>4000</iops><createTime>{{daysAgo 61}}</createTime></item>
+<item><volumeId>vol-ignored</volumeId><status>available</status><volumeType>gp3</volumeType><size>500</size><createTime>{{daysAgo 61}}</createTime><tagSet><item><key>torqbit.io/ignore</key><value>true</value></item></tagSet></item>
+<item><volumeId>vol-root</volumeId><status>in-use</status><volumeType>gp3</volumeType><size>100</size><createTime>{{daysAgo 300}}</createTime><attachmentSet><item><volumeId>vol-root</volumeId><instanceId>i-busy</instanceId><device>/dev/xvda</device><status>attached</status></item></attachmentSet></item>
 </volumeSet></DescribeVolumesResponse>

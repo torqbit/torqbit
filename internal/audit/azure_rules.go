@@ -415,8 +415,14 @@ func azureDisk(sub, region, rg, name, armID, sku string, sizeGiB int64, ageDays 
 	}
 	return &Resource{Kind: KindVolume, Provider: ProviderAzure, Account: sub, Region: region, Type: "ManagedDisk", ID: armID, Name: name,
 		MonthlyCostUSD: AzureDiskMonthlyCost(sku, sizeGiB),
+		Metrics:        map[string]float64{"size_gib": float64(sizeGiB), "attached": 0},
 		findingID:      fmt.Sprintf("azure/disk/%s/%s", rg, name), displayName: rg + "/" + name,
 		Volume: &VolumeSpec{Group: rg, Size: fmt.Sprintf("%s %dGiB", sku, sizeGiB), Idle: idle}}
+}
+
+// azureAttachedDisk is a disk that a VM uses.
+func azureAttachedDisk(sub, region, rg, name, armID, sku string, sizeGiB int64, vm string) *Resource {
+	return azureDisk(sub, region, rg, name, armID, sku, sizeGiB, 0).attachedTo(vm)
 }
 
 func azureDatabase(d AzureDB) *Resource {
@@ -442,8 +448,8 @@ func azureTagTrue(tags map[string]*string, key string) bool {
 	return ok && v != nil && strings.EqualFold(*v, "true")
 }
 
-// azureIsAKSNode reports whether tags mark an AKS-managed resource, which the
-// Kubernetes scanner covers.
+// azureIsAKSNode reports whether tags mark an AKS-managed resource. Its node
+// pool sizes it, so Torqbit leaves it alone.
 func azureIsAKSNode(tags map[string]*string) bool {
 	for k := range tags {
 		if strings.HasPrefix(k, "aks-managed-") {

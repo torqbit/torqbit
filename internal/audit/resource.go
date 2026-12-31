@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,28 +16,24 @@ type Kind string
 
 // Resource kinds.
 const (
-	KindVM           Kind = "vm"
-	KindVolume       Kind = "volume"
-	KindDatabase     Kind = "database"
-	KindContainer    Kind = "container" // one container of a workload, across its replicas
-	KindNode         Kind = "node"
-	KindAIUsage      Kind = "ai-usage" // one model used by one team or key
-	KindAIModel      Kind = "ai-model" // a model on a self-hosted server
-	KindAIKey        Kind = "ai-key"   // a key of an AI gateway
-	KindCIJob        Kind = "ci-job"
-	KindSecurityScan Kind = "security-scan" // the latest scan of an image or other artifact
+	KindVM            Kind = "vm"
+	KindVolume        Kind = "volume"
+	KindDatabase      Kind = "database"
+	KindAIUsage       Kind = "ai-usage"       // one model used by one team or key
+	KindAIModel       Kind = "ai-model"       // a model on a self-hosted server
+	KindAIKey         Kind = "ai-key"         // a key of an AI gateway
+	KindBlobContainer Kind = "blob-container" // a container of an Azure storage account
 )
 
 // Resource is one thing a collector found, with the measurements rules need.
 // At most one of the spec fields at the end is set, matching Kind.
 type Resource struct {
-	Kind      Kind
-	Provider  Provider
-	Account   string // AWS account, GCP project, Azure subscription, cluster, server, repository
-	Region    string // or zone
-	Namespace string // Kubernetes only
-	Type      string // e.g. "EBSVolume"
-	// ID is unique within account, region, namespace and type.
+	Kind     Kind
+	Provider Provider
+	Account  string // AWS account, GCP project, Azure subscription or AI server
+	Region   string // or zone
+	Type     string // e.g. "EBSVolume"
+	// ID is unique within account, region and type.
 	ID             string
 	Name           string
 	Owner, Team    string
@@ -60,14 +55,11 @@ type Resource struct {
 	// probe is what the collector needs to fetch metrics.
 	probe any
 
-	VM         *VMSpec
-	Volume     *VolumeSpec
-	DB         *DBSpec
-	Containers []ContainerSample
-	Node       *NodeSample
-	AI         *AIUsageStat
-	Key        *AIKeySpec
-	CIJob      *CIJobSpec
+	VM     *VMSpec
+	Volume *VolumeSpec
+	DB     *DBSpec
+	AI     *AIUsageStat
+	Key    *AIKeySpec
 }
 
 // VMSpec describes a virtual machine.
@@ -81,11 +73,13 @@ type VMSpec struct {
 	DOSizes  []godo.Size
 }
 
-// VolumeSpec describes an unattached volume.
+// VolumeSpec describes a volume. Collectors list every volume, and Attached
+// marks those a machine uses; only the others can be orphaned.
 type VolumeSpec struct {
-	Group string // Azure resource group
-	Size  string // e.g. "gp2 1000GiB"
-	Idle  string // how long it has been unused, for people
+	Group    string // Azure resource group
+	Size     string // e.g. "gp2 1000GiB"
+	Idle     string // how long it has been unused, for people
+	Attached bool
 }
 
 // DBSpec describes a managed database.
@@ -111,11 +105,19 @@ func (r *Resource) Fingerprint() string {
 		account = "" // IDs are globally unique, and the account is a team name that can change
 	}
 	h := sha256.New()
-	for _, p := range []string{string(r.Provider), account, r.Region, r.Namespace, r.Type, id} {
+	// The empty part was the Kubernetes namespace; it stays so that
+	// fingerprints of stored findings do not change.
+	for _, p := range []string{string(r.Provider), account, r.Region, "", r.Type, id} {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// attachedTo marks a volume that a machine uses. It is listed, never flagged.
+func (r *Resource) attachedTo(machine string) *Resource {
+	r.Volume.Attached, r.Volume.Idle, r.Metrics["attached"] = true, "attached to "+machine, 1
+	return r
 }
 
 // setTags stores tags and derives owner and team from the usual keys.
@@ -125,7 +127,7 @@ func (r *Resource) setTags(tags map[string]string) *Resource {
 		switch strings.ToLower(k) {
 		case "owner":
 			r.Owner = v
-		case "team", "app.kubernetes.io/team":
+		case "team":
 			r.Team = v
 		}
 	}
@@ -144,18 +146,14 @@ func (r *Resource) setCPU(c VMCPU) {
 // inside it that the scan did not return no longer exists. Empty fields
 // match everything.
 type Scope struct {
-	Account           string
-	Region            string
-	Kind              Kind
-	Namespaces        []string
-	ExcludeNamespaces []string
+	Account string
+	Region  string
+	Kind    Kind
 }
 
 // Covers reports whether a resource with these attributes is in the scope.
-func (s Scope) Covers(kind Kind, account, region, namespace string) bool {
-	return s.Kind == kind && (s.Account == "" || s.Account == account) && (s.Region == "" || s.Region == region) &&
-		(len(s.Namespaces) == 0 || namespace == "" || slices.Contains(s.Namespaces, namespace)) &&
-		!slices.Contains(s.ExcludeNamespaces, namespace)
+func (s Scope) Covers(kind Kind, account, region string) bool {
+	return s.Kind == kind && (s.Account == "" || s.Account == account) && (s.Region == "" || s.Region == region)
 }
 
 // Inventory is the result of discovery.

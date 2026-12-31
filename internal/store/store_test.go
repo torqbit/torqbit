@@ -135,18 +135,6 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-func TestNamespaceFilterDoesNotResolveOthers(t *testing.T) {
-	sc := audit.Scope{Account: "c", Kind: audit.KindContainer, Namespaces: []string{"shop"}, ExcludeNamespaces: []string{"kube-system"}}
-	for ns, covered := range map[string]bool{"shop": true, "payments": false, "kube-system": false} {
-		if got := sc.Covers(audit.KindContainer, "c", "", ns); got != covered {
-			t.Errorf("Covers(%s) = %v", ns, got)
-		}
-	}
-	if sc.Covers(audit.KindContainer, "other-cluster", "", "shop") {
-		t.Error("another cluster is covered")
-	}
-}
-
 func TestSnoozeMuteAndReopen(t *testing.T) {
 	s := open(t)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -267,5 +255,105 @@ func TestOpenCounts(t *testing.T) {
 	got, err := s.OpenCounts(t.Context())
 	if err != nil || len(got) != 1 || got[0] != (OpenCount{Rule: "CLOUD-02", Severity: "medium", Count: 1, SavingMonth: 100}) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+func TestMigrationRemovesGatewayFindings(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(t.Context(), dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A database written before the gateway was removed: an AI-02 finding
+	// from the "ai" source next to a finding that must stay.
+	for _, q := range []string{
+		"PRAGMA user_version = 2",
+		"ALTER TABLE resource ADD COLUMN namespace TEXT NOT NULL DEFAULT ''",
+		"INSERT INTO rule (id, area, severity, params, enabled) VALUES ('AI-02', 'ai', 'auto', '{}', 1), ('CLOUD-02', 'cloud', 'auto', '{}', 1)",
+		"INSERT INTO source (id, kind, status) VALUES ('ai', 'ai', 'ok'), ('aws', 'aws', 'ok')",
+		`INSERT INTO resource (id, source_id, kind, type, external_id, name, account, region, namespace, owner, team, tags, monthly_cost, last_seen)
+			VALUES ('r-ai', 'ai', 'ai-usage', 'LLMModel', 't/gpt-4o', 'gpt-4o', '', '', '', '', 't', '{}', 1, 0),
+			       ('r-vol', 'aws', 'volume', 'EBSVolume', 'v', 'v', '', '', '', '', '', '{}', 1, 0)`,
+		"INSERT INTO metric_daily (resource_id, day, name, value) VALUES ('r-ai', '2026-01-01', 'requests', 1)",
+		`INSERT INTO finding (id, rule_id, resource_id, fingerprint, status, severity, est_saving_month, title, why, fix_snippet, fix_destructive, first_seen, last_seen)
+			VALUES (1, 'AI-02', 'r-ai', 'fp-ai', 'open', 'low', 1, '', '', '', 0, 0, 0), (2, 'CLOUD-02', 'r-vol', 'fp-vol', 'open', 'low', 1, '', '', '', 0, 0, 0)`,
+		"INSERT INTO evidence (finding_id, key, value, observed_at) VALUES (1, 'k', 'v', 0)",
+		"INSERT INTO action_log (finding_id, actor, action, at) VALUES (1, 'system', 'resolved', 0)",
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	s.Close()
+	if s, err = Open(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for q, want := range map[string]int{
+		"SELECT count(*) FROM finding":                         1,
+		"SELECT count(*) FROM finding WHERE rule_id = 'AI-02'": 0,
+		"SELECT count(*) FROM resource WHERE source_id = 'ai'": 0,
+		"SELECT count(*) FROM source WHERE id = 'ai'":          0,
+		"SELECT count(*) FROM rule WHERE id = 'AI-02'":         0,
+		"SELECT count(*) FROM metric_daily":                    0,
+		"SELECT count(*) FROM evidence":                        0,
+		"SELECT count(*) FROM action_log":                      0,
+	} {
+		var n int
+		if err := s.db.QueryRow(q).Scan(&n); err != nil || n != want {
+			t.Errorf("%s = %d, want %d (%v)", q, n, want, err)
+		}
+	}
+}
+
+func TestMigrationRemovesKubernetesCIAndSecurityFindings(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(t.Context(), dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A database written before Kubernetes, GitHub Actions and Trivy were
+	// removed, next to a cloud finding that must stay.
+	for _, q := range []string{
+		"PRAGMA user_version = 3",
+		"ALTER TABLE resource ADD COLUMN namespace TEXT NOT NULL DEFAULT ''",
+		"INSERT OR IGNORE INTO rule (id, area, severity, params, enabled) VALUES ('K8S-01', 'k8s', 'auto', '{}', 1), ('CI-01', 'ci', 'auto', '{}', 1), ('CLOUD-02', 'cloud', 'auto', '{}', 1)",
+		"INSERT INTO source (id, kind, status) VALUES ('k8s', 'k8s', 'ok'), ('github', 'github', 'ok'), ('trivy', 'trivy', 'ok'), ('aws', 'aws', 'ok')",
+		`INSERT INTO resource (id, source_id, kind, type, external_id, name, account, region, namespace, owner, team, tags, monthly_cost, last_seen)
+			VALUES ('r-pod', 'k8s', 'container', 'Deployment', 'shop/api/api', 'api', 'c', '', 'shop', '', '', '{}', 1, 0),
+			       ('r-job', 'github', 'ci-job', 'Job', 'ci.yml/e2e', 'e2e', 'acme/shop', '', '', '', '', '{}', 1, 0),
+			       ('r-img', 'trivy', 'security-scan', 'container_image', 'img', 'img', '', '', '', '', '', '{}', 0, 0),
+			       ('r-vol', 'aws', 'volume', 'EBSVolume', 'v', 'v', '1', 'us-east-1', '', '', '', '{}', 1, 0)`,
+		"INSERT INTO metric_daily (resource_id, day, name, value) VALUES ('r-pod', '2026-01-01', 'cpu', 1), ('r-vol', '2026-01-01', 'size_gib', 8)",
+		`INSERT INTO finding (id, rule_id, resource_id, fingerprint, status, severity, est_saving_month, title, why, fix_snippet, fix_destructive, first_seen, last_seen)
+			VALUES (1, 'K8S-01', 'r-pod', 'fp-pod', 'open', 'low', 1, '', '', '', 0, 0, 0), (2, 'CI-01', 'r-job', 'fp-job', 'muted', 'low', 1, '', '', '', 0, 0, 0),
+			       (3, 'CLOUD-02', 'r-vol', 'fp-vol', 'open', 'low', 1, '', '', '', 0, 0, 0)`,
+		"INSERT INTO evidence (finding_id, key, value, observed_at) VALUES (1, 'k', 'v', 0), (3, 'k', 'v', 0)",
+		"INSERT INTO action_log (finding_id, actor, action, at) VALUES (2, 'admin', 'muted', 0)",
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	s.Close()
+	if s, err = Open(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for q, want := range map[string]int{
+		"SELECT count(*) FROM finding WHERE id = 3":                                   1,
+		"SELECT count(*) FROM finding":                                                1,
+		"SELECT count(*) FROM resource":                                               1,
+		"SELECT count(*) FROM source WHERE id <> 'aws'":                               0,
+		"SELECT count(*) FROM rule WHERE id IN ('K8S-01', 'CI-01')":                   0,
+		"SELECT count(*) FROM metric_daily":                                           1,
+		"SELECT count(*) FROM evidence":                                               1,
+		"SELECT count(*) FROM action_log":                                             0,
+		"SELECT count(*) FROM pragma_table_info('resource') WHERE name = 'namespace'": 0,
+	} {
+		var n int
+		if err := s.db.QueryRow(q).Scan(&n); err != nil || n != want {
+			t.Errorf("%s = %d, want %d (%v)", q, n, want, err)
+		}
 	}
 }

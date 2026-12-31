@@ -43,9 +43,8 @@ A token can do everything the admin can, except manage tokens. The API is descri
 
 | Port | Serves | Sign-in |
 |---|---|---|
-| 8080 | AI gateway | Team keys |
 | 8081 | Web interface and API, on `127.0.0.1` unless `server.listen` says otherwise | Required, except for the health check |
-| 9090 | `/metrics`, `/healthz` | None. Metrics contain team and model names, but no resource names |
+| 9090 | `/metrics`, `/healthz` | None. Metrics contain providers, categories and rule IDs, but no resource names |
 
 While the web interface is on, `:9090/torqbit/v1/audit` is off, because it has no sign-in.
 

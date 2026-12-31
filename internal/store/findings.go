@@ -25,7 +25,7 @@ type Finding struct {
 
 	ResourceKey                                                  string // Resource.Key
 	Source, ResourceKind, ResourceType, ResourceID, ResourceName string
-	Account, Region, Namespace, Owner, Team                      string
+	Account, Region, Owner, Team                                 string
 }
 
 // Evidence is one observation behind a finding.
@@ -40,7 +40,7 @@ const (
 	findingFrom     = ` FROM finding f JOIN resource r ON r.id = f.resource_id JOIN rule u ON u.id = f.rule_id`
 	findingQuery    = `SELECT f.id, f.rule_id, u.area, ` + effectiveStatus + `,
 	f.severity, f.est_saving_month, f.title, f.why, f.fix_snippet, f.fix_destructive, f.first_seen, f.last_seen, f.snoozed_until,
-	r.id, r.source_id, r.kind, r.type, r.external_id, r.name, r.account, r.region, r.namespace, r.owner, r.team` + findingFrom
+	r.id, r.source_id, r.kind, r.type, r.external_id, r.name, r.account, r.region, r.owner, r.team` + findingFrom
 )
 
 // FindingFilter selects findings. Empty fields match everything.
@@ -147,7 +147,7 @@ func scanFinding(row interface{ Scan(...any) error }) (Finding, error) {
 	var first, last int64
 	var until sql.NullInt64
 	err := row.Scan(&f.ID, &f.RuleID, &f.Area, &f.Status, &f.Severity, &f.EstSavingMonth, &f.Title, &f.Why, &f.Fix, &f.FixDestructive, &first, &last, &until,
-		&f.ResourceKey, &f.Source, &f.ResourceKind, &f.ResourceType, &f.ResourceID, &f.ResourceName, &f.Account, &f.Region, &f.Namespace, &f.Owner, &f.Team)
+		&f.ResourceKey, &f.Source, &f.ResourceKind, &f.ResourceType, &f.ResourceID, &f.ResourceName, &f.Account, &f.Region, &f.Owner, &f.Team)
 	f.FirstSeen, f.LastSeen = time.Unix(first, 0).UTC(), time.Unix(last, 0).UTC()
 	if until.Valid && f.Status == StatusSnoozed {
 		f.SnoozedUntil = time.Unix(until.Int64, 0).UTC()

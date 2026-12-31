@@ -18,9 +18,6 @@ lost when the pod is replaced. Set persistence.enabled=true to keep them.
 {{- end }}
 {{- end }}
 
-AI gateway (point your OpenAI / Azure OpenAI SDK base URL here):
-  http://{{ include "torqbit.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.gatewayPort }}
-
 {{ if .Values.ui.enabled }}Metrics:{{ else }}Metrics and latest audit:{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "torqbit.fullname" . }} {{ .Values.service.metricsPort }}
   curl localhost:{{ .Values.service.metricsPort }}/{{ if .Values.ui.enabled }}metrics{{ else }}torqbit/v1/audit{{ end }}

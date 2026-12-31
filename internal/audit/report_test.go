@@ -13,7 +13,7 @@ import (
 
 func demoSummary(t *testing.T) *AuditSummary {
 	t.Helper()
-	s := Run(context.Background(), DemoScanners(K8sPricing{VCPUHourUSD: 0.031611, GiBHourUSD: 0.004237}), RunOptions{MinMonthlySavingsUSD: 1})
+	s := Run(context.Background(), DemoScanners(), RunOptions{MinMonthlySavingsUSD: 1})
 	s.Demo = true
 	if len(s.Findings) == 0 {
 		t.Fatal("demo produced no findings")
@@ -36,7 +36,7 @@ func TestSummaryTotalsAndOrdering(t *testing.T) {
 	if d := total - s.TotalMonthlySavingsUSD; d > 0.05 || d < -0.05 {
 		t.Fatalf("total %.2f != sum %.2f", s.TotalMonthlySavingsUSD, total)
 	}
-	for _, p := range []Provider{ProviderK8s, ProviderAWS, ProviderGCP, ProviderAzure, ProviderDO, ProviderAI} {
+	for _, p := range []Provider{ProviderAWS, ProviderGCP, ProviderAzure, ProviderDO} {
 		if s.SavingsByProvider[p] <= 0 {
 			t.Fatalf("demo has no %s savings", p)
 		}
@@ -49,7 +49,7 @@ func TestRenderTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"Torqbit Cost Audit (demo data)", "PROVIDER", "SAVINGS/MO", "checkout-api", "TOTAL:"} {
+	for _, want := range []string{"Torqbit Cost Audit (demo data)", "PROVIDER", "SAVINGS/MO", "orders-replica-analytics", "TOTAL:"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table missing %q:\n%s", want, out)
 		}
@@ -62,7 +62,7 @@ func TestRenderMarkdownWithPatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"# Torqbit Cost Audit", "| # | Severity |", "## Remediation", "```diff", "```bash"} {
+	for _, want := range []string{"# Torqbit Cost Audit", "| # | Severity |", "## Remediation", "```bash"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("markdown missing %q", want)
 		}
@@ -90,46 +90,17 @@ func TestRenderUnknownFormat(t *testing.T) {
 	}
 }
 
-func TestUnifiedDiff(t *testing.T) {
-	a := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
-	b := []string{"a", "b", "c", "D", "e", "f", "g", "h", "i", "J"}
-	got := UnifiedDiff(a, b, "a/x", "b/x", 1)
-	want := "--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@\n c\n-d\n+D\n e\n@@ -9,2 +9,2 @@\n i\n-j\n+J\n"
-	if got != want {
-		t.Fatalf("diff:\n%s\nwant:\n%s", got, want)
-	}
-	if UnifiedDiff(a, a, "a", "b", 3) != "" {
-		t.Fatal("identical inputs should produce no diff")
-	}
-	// Close changes merge into one hunk.
-	merged := UnifiedDiff(a, []string{"a", "B", "c", "D", "e", "f", "g", "h", "i", "j"}, "a", "b", 1)
-	if strings.Count(merged, "@@") != 2 {
-		t.Fatalf("expected a single hunk:\n%s", merged)
-	}
-}
-
-func TestGeneratePatchesGroupsContainersPerWorkload(t *testing.T) {
+func TestGeneratePatchesWritesOneScript(t *testing.T) {
 	files := GeneratePatches(demoSummary(t))
-	var emb, script *PatchFile
-	for i := range files {
-		switch files[i].Path {
-		case "k8s/ml/deployment-embedding-svc.diff":
-			emb = &files[i]
-		case "remediation.sh":
-			script = &files[i]
-		}
+	if len(files) != 1 || files[0].Path != "remediation.sh" {
+		t.Fatalf("patch files: %v", files)
 	}
-	if emb == nil || script == nil {
-		t.Fatalf("missing patch files: %v", files)
+	script := files[0].Content
+	if !strings.HasPrefix(script, "#!/usr/bin/env bash") || !strings.Contains(script, "[DESTRUCTIVE]") || !strings.Contains(script, "aws ec2 modify-instance-attribute") {
+		t.Fatalf("script content:\n%s", script)
 	}
-	if strings.Count(emb.Content, "- name: ") != 2 || !strings.Contains(emb.Content, `"name":"envoy"`) || !strings.Contains(emb.Content, `"name":"server"`) {
-		t.Fatalf("both containers should be in one patch:\n%s", emb.Content)
-	}
-	if !strings.Contains(emb.Content, "--type strategic") || !strings.Contains(emb.Content, "+            cpu:") {
-		t.Fatalf("patch content:\n%s", emb.Content)
-	}
-	if !strings.HasPrefix(script.Content, "#!/usr/bin/env bash") || !strings.Contains(script.Content, "[DESTRUCTIVE]") || !strings.Contains(script.Content, "aws ec2 modify-instance-attribute") {
-		t.Fatalf("script content:\n%s", script.Content)
+	if GeneratePatches(&AuditSummary{}) != nil {
+		t.Error("a script without commands")
 	}
 }
 
@@ -139,7 +110,7 @@ func TestWritePatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) < 2 {
+	if len(files) != 1 {
 		t.Fatalf("wrote %d files", len(files))
 	}
 	st, err := os.Stat(filepath.Join(dir, "remediation.sh"))

@@ -45,8 +45,8 @@ test("other credentials are not hidden by a profile", () => {
 });
 
 test("naming a source keeps the ones in use", () => {
-  assert.match(all(aws, "instance", {}, ["k8s", "ai", "aws"]), /providers: \["k8s", "aws"\]/);
-  assert.match(all(azure, "managed", {}, ["k8s"]), /providers: \["k8s", "azure"\]/);
+  assert.match(all(aws, "instance", {}, ["do", "ai", "aws"]), /providers: \["do", "aws"\]/);
+  assert.match(all(azure, "managed", {}, ["litellm"]), /providers: \["litellm", "azure"\]/);
 });
 
 test("Google Cloud projects", () => {
@@ -56,7 +56,7 @@ test("Google Cloud projects", () => {
   assert.match(workload, /projects: \["acme-prod", "acme-dev"\]/);
   assert.equal(workload.match(/services enable compute/g)?.length, 3);
   assert.equal(all(gcp, "workload", { home: "acme-prod" }).match(/services enable compute/g)?.length, 2);
-  assert.match(all(gcp, "attached", {}, ["k8s", "ai"]), /providers: \["k8s", "gcp"\]/);
+  assert.match(all(gcp, "attached", {}, ["vllm", "ai"]), /providers: \["vllm", "gcp"\]/);
   assert.match(check(gcp.methods[0]!, { ...good, projects: "acme-prod, 123456789" }).projects!, /"123456789"/);
 });
 

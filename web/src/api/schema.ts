@@ -288,7 +288,7 @@ export interface components {
         /** @enum {string} */
         Severity: "low" | "medium" | "high";
         /** @enum {string} */
-        ResourceKind: "vm" | "volume" | "database" | "container" | "node" | "ai-usage" | "ai-model" | "ai-key" | "ci-job" | "security-scan";
+        ResourceKind: "vm" | "volume" | "database" | "ai-usage" | "ai-model" | "ai-key" | "blob-container";
         ResourceRef: {
             id: string;
             kind: components["schemas"]["ResourceKind"];
@@ -298,7 +298,6 @@ export interface components {
             source: string;
             account: string;
             region: string;
-            namespace: string;
             owner: string;
             team: string;
         };

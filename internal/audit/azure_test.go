@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,6 +284,9 @@ func fakeARM(t *testing.T) *httptest.Server {
 	busyID := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-busy"
 	created := time.Now().AddDate(0, -3, 0).Format(time.RFC3339)
 	vmBase := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/"
+	accountID := func(name string) string {
+		return "/subscriptions/" + fakeSub + "/resourceGroups/rg-data/providers/Microsoft.Storage/storageAccounts/" + name
+	}
 	vm := func(id, name string, size ...string) map[string]any {
 		sz := "Standard_D8s_v5"
 		if len(size) > 0 {
@@ -317,6 +321,33 @@ func fakeARM(t *testing.T) *httptest.Server {
 		p := r.URL.Path
 		var body any
 		switch {
+		case strings.HasSuffix(p, "/blobServices/default/providers/Microsoft.Insights/metrics"):
+			var data []any
+			for i := 0; i < 24; i++ {
+				data = append(data, map[string]any{"timeStamp": time.Now().Add(-time.Duration(i) * time.Hour).UTC().Format(time.RFC3339), "average": 5.0 * (1 << 30)})
+			}
+			body = map[string]any{"value": []any{map[string]any{"name": map[string]any{"value": "BlobCapacity"}, "timeseries": []any{map[string]any{"data": data}}}}}
+		case strings.HasSuffix(p, "/providers/Microsoft.Storage/storageAccounts"):
+			if r.URL.Query().Get("api-version") == "" {
+				t.Errorf("no api-version: %s", r.URL)
+			}
+			if r.URL.Query().Get("page") == "" { // the first page links to the second
+				body = map[string]any{"value": []any{map[string]any{"id": accountID("stdata"), "name": "stdata", "location": "eastus", "kind": "StorageV2",
+					"tags": map[string]any{"team": "data"}}},
+					"nextLink": "https://" + r.Host + p + "?api-version=2023-05-01&page=2"}
+			} else {
+				body = map[string]any{"value": []any{map[string]any{"id": accountID("stfiles"), "name": "stfiles", "location": "eastus", "kind": "FileStorage"}}}
+			}
+		case strings.HasSuffix(p, "/storageAccounts/stdata/blobServices/default/containers"):
+			c := func(name, access string, deleted bool) map[string]any {
+				return map[string]any{"id": accountID("stdata") + "/blobServices/default/containers/" + name, "name": name,
+					"properties": map[string]any{"publicAccess": access, "lastModifiedTime": time.Now().AddDate(0, 0, -40).Format(time.RFC3339), "deleted": deleted}}
+			}
+			body = map[string]any{"value": []any{c("raw", "None", false), c("public-assets", "Blob", false), c("gone", "None", true)}}
+		case strings.Contains(p, "/storageAccounts/stfiles/"):
+			t.Errorf("listed blob containers of a FileStorage account: %s", p)
+			http.Error(w, "", http.StatusBadRequest)
+			return
 		case strings.HasSuffix(p, "/providers/Microsoft.Insights/metrics"):
 			avg, mx := 2.0, 99.0 // idle, with the one-minute spikes every real VM has
 			if strings.Contains(p, "vm-busy") {
@@ -414,4 +445,52 @@ func TestAzureScanEndToEnd(t *testing.T) {
 		t.Fatalf("disk finding: %+v", disk)
 	}
 	approx(t, "disk cost", disk.MonthlySavingsUSD, 256*0.132)
+}
+
+// Every disk is listed, attached or not, and blob containers come with
+// their account's size; only the unattached disk is a finding.
+func TestAzureListsAllDisksAndBlobContainers(t *testing.T) {
+	srv := fakeARM(t)
+	defer srv.Close()
+	s := azureFixture(srv)
+	inv, err := s.Discover(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Metrics(t.Context(), inv.Resources); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]*Resource{}
+	for _, r := range inv.Resources {
+		byName[r.Name] = r
+	}
+	os, orphan := byName["os"], byName["orphan"]
+	if os == nil || orphan == nil {
+		t.Fatalf("want both disks, got %v", inv.Resources)
+	}
+	if !os.Volume.Attached || os.Volume.Idle != "attached to vm-idle" || os.Metrics["attached"] != 1 || os.Metrics["size_gib"] != 128 || os.MonthlyCostUSD == 0 {
+		t.Errorf("attached disk: %+v %+v", os, os.Volume)
+	}
+	if orphan.Volume.Attached || orphan.Metrics["attached"] != 0 {
+		t.Errorf("unattached disk marked attached")
+	}
+	var blobs []string
+	for _, r := range inv.Resources {
+		if r.Kind == KindBlobContainer {
+			blobs = append(blobs, r.Name)
+		}
+	}
+	if strings.Join(blobs, ",") != "stdata/public-assets,stdata/raw" && strings.Join(blobs, ",") != "stdata/raw,stdata/public-assets" {
+		t.Fatalf("blob containers: %v", blobs)
+	}
+	raw, pub := byName["stdata/raw"], byName["stdata/public-assets"]
+	if raw.Metrics["public_access"] != 0 || pub.Metrics["public_access"] != 1 {
+		t.Errorf("public access: raw %v, public-assets %v", raw.Metrics, pub.Metrics)
+	}
+	if raw.Metrics["days_since_modified"] != 40 || raw.Metrics["account_blob_gib"] != 5 || raw.Tags["team"] != "data" || raw.Team != "data" {
+		t.Errorf("raw container: %+v", raw)
+	}
+	if !slices.ContainsFunc(inv.Scopes, func(sc Scope) bool { return sc.Covers(KindBlobContainer, fakeSub, "eastus") }) {
+		t.Errorf("blob containers are not marked as completely listed: %+v", inv.Scopes)
+	}
 }

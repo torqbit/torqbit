@@ -19,6 +19,16 @@ export function ago(iso: string, now = Date.now()): string {
   return `${Math.floor(min / 1440)} days ago`;
 }
 
+/** A compact age for lists: 5m, 3h, 2d, 6w. */
+export function short(iso: string, now = Date.now()): string {
+  const min = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min}m`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)}h`;
+  if (min < 14 * 1440) return `${Math.floor(min / 1440)}d`;
+  return `${Math.floor(min / 10080)}w`;
+}
+
 const names: Record<string, [label: string, unit?: string]> = {
   current: ["Now"],
   recommended: ["Recommended"],
@@ -29,15 +39,6 @@ const names: Record<string, [label: string, unit?: string]> = {
   cpu_max_hourly_pct: ["CPU, busiest hour", "%"],
   cpu_max_pct: ["CPU, peak", "%"],
   connections_max: ["Most connections"],
-  replicas: ["Replicas"],
-  peak_cpu_milli: ["CPU used, peak", "m"],
-  peak_memory_mib: ["Memory used, peak", " MiB"],
-  request_cpu_milli: ["CPU requested", "m"],
-  request_mem_mib: ["Memory requested", " MiB"],
-  request_cpu_pct: ["CPU requested", "%"],
-  request_mem_pct: ["Memory requested", "%"],
-  usage_cpu_pct: ["CPU used", "%"],
-  usage_mem_pct: ["Memory used", "%"],
   spend_30d_usd: ["Spend, 30 days", "$"],
   coding_agent_spend_30d_usd: ["Coding agents, 30 days", "$"],
   requests: ["Requests"],
@@ -52,17 +53,11 @@ const names: Record<string, [label: string, unit?: string]> = {
   projection_factor: ["Month projection", "×"],
   prefix_cache_queries: ["Prefix cache lookups, tokens"],
   prefix_cache_hits: ["Prefix cache hits, tokens"],
-  flaky_runs: ["Flaky runs"],
-  job_runs: ["Job runs, 14 days"],
-  job_failures: ["Failed"],
-  job_minutes: ["Minutes, 14 days"],
-  wasted_minutes: ["Minutes wasted"],
-  critical: ["Critical"],
-  high: ["High"],
-  fixable: ["Fix available"],
-  misconfigurations: ["Misconfigurations"],
-  secrets: ["Secrets"],
-  report_age_days: ["Report age, days"],
+  size_gib: ["Size", " GiB"],
+  attached: ["Attached", "yes/no"],
+  account_blob_gib: ["Account's blob data", " GiB"],
+  days_since_modified: ["Days since change"],
+  public_access: ["Public access", "yes/no"],
 };
 
 const order = Object.keys(names);
@@ -83,6 +78,7 @@ export function measure(key: string, value: string | number | undefined): string
   if (Number.isNaN(n)) return String(value);
   const unit = names[key]?.[1] ?? "";
   if (unit === "$") return usd(n);
+  if (unit === "yes/no") return n ? "Yes" : "No";
   return n.toLocaleString("en-US", { maximumFractionDigits: unit === "%" ? 1 : n >= 1000 ? 0 : 2 }) + unit;
 }
 

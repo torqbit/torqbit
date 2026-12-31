@@ -330,8 +330,9 @@ func (s *AWSScanner) measureRDS(ctx context.Context, cw cloudwatchAPI, rs []*Res
 
 func (s *AWSScanner) listEBS(ctx context.Context, e ec2API, account, region string) ([]*Resource, error) {
 	var out []*Resource
+	// Every volume is listed; only an available one is unattached.
 	p := ec2.NewDescribeVolumesPaginator(e, &ec2.DescribeVolumesInput{
-		Filters: []ec2types.Filter{{Name: aws.String("status"), Values: []string{"available"}}},
+		Filters: []ec2types.Filter{{Name: aws.String("status"), Values: []string{"available", "in-use"}}},
 	})
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
@@ -339,16 +340,24 @@ func (s *AWSScanner) listEBS(ctx context.Context, e ec2API, account, region stri
 			return nil, err
 		}
 		for _, v := range page.Volumes {
-			if tagValue(v.Tags, "torqbit.io/ignore") == "true" {
-				continue
-			}
 			size := int64(aws.ToInt32(v.Size))
 			cost := ebsMonthlyCost(string(v.VolumeType), size, int64(aws.ToInt32(v.Iops)), int64(aws.ToInt32(v.Throughput)))
 			age := 0
 			if v.CreateTime != nil {
 				age = int(s.now().Sub(*v.CreateTime).Hours() / 24)
 			}
-			out = append(out, awsVolume(account, region, aws.ToString(v.VolumeId), tagValue(v.Tags, "Name"), string(v.VolumeType), size, age, cost).setTags(ec2Tags(v.Tags)))
+			r := awsVolume(account, region, aws.ToString(v.VolumeId), tagValue(v.Tags, "Name"), string(v.VolumeType), size, age, cost)
+			if v.State == ec2types.VolumeStateInUse || len(v.Attachments) > 0 {
+				instance := "an instance"
+				if len(v.Attachments) > 0 && v.Attachments[0].InstanceId != nil {
+					instance = *v.Attachments[0].InstanceId
+				}
+				r.attachedTo(instance)
+			}
+			if tagValue(v.Tags, "torqbit.io/ignore") == "true" {
+				r.Skip = "tagged torqbit.io/ignore=true"
+			}
+			out = append(out, r.setTags(ec2Tags(v.Tags)))
 		}
 	}
 	return out, nil
@@ -356,7 +365,7 @@ func (s *AWSScanner) listEBS(ctx context.Context, e ec2API, account, region stri
 
 func awsVolume(account, region, id, name, volType string, sizeGiB int64, ageDays int, cost float64) *Resource {
 	return &Resource{Kind: KindVolume, Provider: ProviderAWS, Account: account, Region: region, Type: "EBSVolume", ID: id, Name: firstNonEmpty(name, id),
-		MonthlyCostUSD: cost, findingID: "aws/ebs/" + id,
+		MonthlyCostUSD: cost, findingID: "aws/ebs/" + id, Metrics: map[string]float64{"size_gib": float64(sizeGiB), "attached": 0},
 		Volume: &VolumeSpec{Size: fmt.Sprintf("%s %dGiB", volType, sizeGiB), Idle: fmt.Sprintf("unattached, %dd old", ageDays)}}
 }
 

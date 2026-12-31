@@ -4,23 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"time"
 
 	"github.com/digitalocean/godo"
-
-	"github.com/torqbit/torqbit/internal/pricing"
 )
 
 // DemoCollectors returns a realistic multi-cloud dataset. The engine judges
 // it with the same rules as live data, so demo numbers reflect the real math.
 func DemoCollectors() []Collector {
 	return []Collector{
-		demoCollector{ProviderK8s, demoK8s},
 		demoCollector{ProviderAWS, demoAWS},
 		demoCollector{ProviderGCP, demoGCP},
 		demoCollector{ProviderAzure, demoAzure},
 		demoCollector{ProviderDO, demoDO},
-		demoCollector{ProviderAI, demoAI},
 	}
 }
 
@@ -30,8 +25,6 @@ func DemoSourceCollectors() []Collector {
 	return []Collector{
 		demoCollector{ProviderLiteLLM, demoLiteLLM},
 		demoCollector{ProviderVLLM, demoVLLM},
-		demoCollector{ProviderGitHub, demoGitHub},
-		demoCollector{ProviderTrivy, demoTrivy},
 	}
 }
 
@@ -45,7 +38,7 @@ func (d demoCollector) Detect() (bool, string)                     { return true
 func (d demoCollector) Metrics(context.Context, []*Resource) error { return nil }
 func (d demoCollector) Discover(context.Context) (*Inventory, error) {
 	inv := &Inventory{Resources: d.fn()}
-	for _, k := range []Kind{KindVM, KindVolume, KindDatabase, KindContainer, KindNode, KindAIUsage, KindAIModel, KindAIKey, KindCIJob, KindSecurityScan} {
+	for _, k := range []Kind{KindVM, KindVolume, KindDatabase, KindAIUsage, KindAIModel, KindAIKey, KindBlobContainer} {
 		inv.Scopes = append(inv.Scopes, Scope{Kind: k})
 	}
 	return inv, nil
@@ -54,59 +47,6 @@ func (d demoCollector) Discover(context.Context) (*Inventory, error) {
 func demoVM(r *Resource, cpu VMCPU) *Resource {
 	r.setCPU(cpu)
 	return r
-}
-
-func demoK8s() []*Resource {
-	const cluster = "prod-eks-us-east-1"
-	type wl struct {
-		ns, kind, name, container string
-		replicas                  int
-		req, use                  Resources
-		hpa                       bool
-	}
-	workloads := []wl{
-		{"shop", "Deployment", "checkout-api", "api", 6, Resources{2000, 4096}, Resources{310, 890}, false},
-		{"shop", "Deployment", "cart", "cart", 4, Resources{1000, 2048}, Resources{120, 340}, true},
-		{"payments", "StatefulSet", "ledger", "postgres", 3, Resources{4000, 16384}, Resources{620, 5200}, false},
-		{"data", "Deployment", "etl-worker", "worker", 8, Resources{2000, 8192}, Resources{150, 1210}, false},
-		{"monitoring", "DaemonSet", "fluent-bit", "fluent-bit", 12, Resources{500, 1024}, Resources{38, 118}, false},
-		{"ml", "Deployment", "embedding-svc", "server", 2, Resources{4000, 16384}, Resources{910, 6100}, false},
-		{"ml", "Deployment", "embedding-svc", "envoy", 2, Resources{500, 512}, Resources{30, 61}, false},
-		{"web", "Deployment", "frontend", "nginx", 3, Resources{250, 256}, Resources{190, 205}, false}, // already right-sized
-	}
-	var samples []ContainerSample
-	for _, w := range workloads {
-		for r := 0; r < w.replicas; r++ {
-			u := w.use
-			// replicas differ slightly; the peak is what counts
-			u.CPUMilli = u.CPUMilli * int64(90+r%3*5) / 100
-			u.MemoryMiB = u.MemoryMiB * int64(92+r%3*4) / 100
-			samples = append(samples, ContainerSample{
-				Cluster: cluster, Namespace: w.ns, OwnerKind: w.kind, OwnerName: w.name,
-				Pod: fmt.Sprintf("%s-%d", w.name, r), Container: w.container,
-				Requests: w.req, Usage: u, HasHPA: w.hpa,
-			})
-		}
-	}
-	out := containerResources(samples)
-
-	alloc := Resources{7910, 30310} // m6i.2xlarge allocatable
-	nodes := []NodeSample{
-		{Name: "ip-10-0-1-21.ec2.internal", Requested: Resources{6100, 22000}, Usage: Resources{2900, 15100}},
-		{Name: "ip-10-0-1-87.ec2.internal", Requested: Resources{5200, 19800}, Usage: Resources{2100, 12900}},
-		{Name: "ip-10-0-2-14.ec2.internal", Requested: Resources{4800, 17000}, Usage: Resources{1700, 9800}},
-		{Name: "ip-10-0-2-55.ec2.internal", Requested: Resources{1100, 3900}, Usage: Resources{240, 2100}},
-		{Name: "ip-10-0-3-09.ec2.internal", Requested: Resources{900, 2600}, Usage: Resources{180, 1500}},
-		{Name: "ip-10-0-3-72.ec2.internal", Requested: Resources{5900, 21500}, Usage: Resources{2600, 14200}},
-	}
-	for i := range nodes {
-		nodes[i].Cluster, nodes[i].Allocatable, nodes[i].InstanceType = cluster, alloc, "m6i.2xlarge"
-		nodes[i].Zone = []string{"us-east-1a", "us-east-1b", "us-east-1c"}[i%3]
-	}
-	for _, n := range nodes {
-		out = append(out, nodeResource(n))
-	}
-	return out
 }
 
 func demoAWS() []*Resource {
@@ -120,6 +60,8 @@ func demoAWS() []*Resource {
 		awsVolume(acct, region, "vol-0bb1c2d3e4f5a6b7c", "old-elasticsearch-data-2", "gp2", 1000, 142, ebsMonthlyCost("gp2", 1000, 0, 0)),
 		awsVolume(acct, region, "vol-0a9b8c7d6e5f4a3b2", "pg-migration-scratch", "io1", 200, 61, ebsMonthlyCost("io1", 200, 4000, 0)),
 		awsVolume(acct, region, "vol-07f6e5d4c3b2a1908", "", "gp3", 500, 23, ebsMonthlyCost("gp3", 500, 3000, 125)),
+		awsVolume(acct, region, "vol-0c1d2e3f4a5b6c7d8", "reporting-batch-root", "gp3", 100, 410, ebsMonthlyCost("gp3", 100, 3000, 125)).attachedTo("i-0a7c3e5b9d1f24680"),
+		awsVolume(acct, region, "vol-0d2e3f4a5b6c7d8e9", "legacy-jenkins-home", "gp2", 750, 1200, ebsMonthlyCost("gp2", 750, 0, 0)).attachedTo("i-0f1e2d3c4b5a69788"),
 	}
 }
 
@@ -130,6 +72,7 @@ func demoGCP() []*Resource {
 		gcpDatabase(project, "us-central1", "metrics-pg", "POSTGRES_15", "db-custom-8-30720", true).setUsage(5.2, 21.0, 12, true),
 		gcpDisk(project, "us-central1-b", "spark-shuffle-ssd-3", "pd-ssd", 1000, "2026-09-14T10:22:31.000-07:00"),
 		gcpDisk(project, "us-central1-a", "ml-notebook-home-jdoe", "pd-balanced", 250, ""),
+		gcpDisk(project, "us-central1-a", "airflow-scheduler-1", "pd-balanced", 200, "").attachedTo("airflow-scheduler-1"),
 	}
 }
 
@@ -147,29 +90,8 @@ func demoDO() []*Resource {
 		demoVM(doVM(acct, region, 381245097, "wp-marketing-01", sizes[2], 160, sizes), VMCPU{Avg: 1.8, P95Hourly: 6.3, MaxHourly: 12.4, Max1m: 84}),
 		db,
 		doVolume(acct, region, "506f78a4-e098-11e5-ad9f-000f53306ae1", "minio-data-old", 500, 97),
+		doVolume(acct, region, "7a1c9e42-e098-11e5-ad9f-000f53306ae1", "wp-uploads", 100, 380).attachedTo("Droplet 381245097"),
 	}
-}
-
-func demoAI() []*Resource {
-	now := time.Now()
-	since := now.Add(-10 * 24 * time.Hour)
-	stats := []AIUsageStat{
-		// Ticket triage: huge volume, tiny outputs, premium model.
-		{Team: "support-triage", Model: "gpt-4o", Requests: 412_000, PromptTokens: 371_000_000, CompletionTokens: 24_700_000},
-		// Search query rewriting on gpt-4.1.
-		{Team: "search", Model: "gpt-4.1", Requests: 96_000, PromptTokens: 52_800_000, CompletionTokens: 5_300_000},
-		// Long-form drafting: legitimately needs the big model; not flagged.
-		{Team: "marketing", Model: "gpt-4o", Requests: 3_100, PromptTokens: 6_200_000, CompletionTokens: 4_650_000},
-	}
-	prices := pricing.NewTable(nil)
-	var out []*Resource
-	for _, u := range stats {
-		u.Since, u.CostUSD = since, prices.Cost(u.Model, u.PromptTokens, u.CompletionTokens)
-		r := aiUsage(u)
-		r.observedAt = now
-		out = append(out, r)
-	}
-	return out
 }
 
 func demoAzure() []*Resource {
@@ -183,6 +105,17 @@ func demoAzure() []*Resource {
 	disk := func(rg, name, sku string, size int64, age int) *Resource {
 		return azureDisk(sub, region, rg, name, armID(rg, "disks", name), sku, size, age)
 	}
+	attached := func(rg, name, sku string, size int64, vm string) *Resource {
+		return azureAttachedDisk(sub, region, rg, name, armID(rg, "disks", name), sku, size, vm)
+	}
+	blob := func(rg, account, container string, accountGiB float64, days int, public bool) *Resource {
+		id := "/subscriptions/" + sub + "/resourceGroups/" + rg + "/providers/Microsoft.Storage/storageAccounts/" + account + "/blobServices/default/containers/" + container
+		m := map[string]float64{"account_blob_gib": accountGiB, "days_since_modified": float64(days), "public_access": 0}
+		if public {
+			m["public_access"] = 1
+		}
+		return azureBlob(sub, region, rg, account, container, id, m)
+	}
 	return []*Resource{
 		vm("rg-analytics", "vm-powerbi-gateway", "Standard_D16s_v5", VMCPU{Avg: 2.2, P95Hourly: 8.4, MaxHourly: 14.1, Max1m: 71}),
 		vm("rg-legacy", "vm-build-agent-03", "Standard_E8s_v5", VMCPU{Avg: 1.1, P95Hourly: 3.9, MaxHourly: 9.6, Max1m: 94}),
@@ -194,6 +127,14 @@ func demoAzure() []*Resource {
 			SKU: "GP_Gen5", Tier: "GeneralPurpose", VCores: 8}).setUsage(0.4, 1.2, 0, true),
 		disk("rg-legacy", "vm-build-agent-01_DataDisk_0", "Premium_LRS", 1024, 88),
 		disk("rg-analytics", "sqlvm-old-logs", "StandardSSD_LRS", 512, 203),
+		attached("rg-analytics", "vm-powerbi-gateway_OsDisk_1", "Premium_LRS", 128, "vm-powerbi-gateway"),
+		attached("rg-analytics", "vm-powerbi-gateway_DataDisk_0", "Premium_LRS", 512, "vm-powerbi-gateway"),
+		attached("rg-legacy", "vm-build-agent-03_OsDisk_1", "StandardSSD_LRS", 128, "vm-build-agent-03"),
+		blob("rg-analytics", "stanalyticsraw", "landing", 4210.5, 2, false),
+		blob("rg-analytics", "stanalyticsraw", "archive-2023", 4210.5, 410, false),
+		blob("rg-web", "stwebassets", "public-assets", 38.2, 6, true),
+		blob("rg-web", "stwebassets", "$web", 38.2, 31, true),
+		blob("rg-legacy", "stbuildcache", "artifacts", 912.7, 97, false),
 	}
 }
 
@@ -230,31 +171,5 @@ func demoVLLM() []*Resource {
 			"prefix_cache_queries": 0, "prefix_cache_hits": 0, "requests_running": 6, "requests_waiting": 2, "kv_cache_used": 0.71}),
 		servedModel("vllm-code.ml:8000", "qwen2.5-coder-32b", map[string]float64{"requests": 64_000, "prompt_tokens": 292_000_000, "completion_tokens": 21_000_000,
 			"prefix_cache_queries": 292_000_000, "prefix_cache_hits": 201_000_000, "requests_running": 2, "requests_waiting": 0, "kv_cache_used": 0.38}),
-	}
-}
-
-func demoGitHub() []*Resource {
-	job := func(repo, file, workflow, name string, monthly, wasted float64, runs, failures, flaky, minutes, wastedMin float64) *Resource {
-		return ciJob(".github/workflows/"+file+"/"+name, name, CIJobSpec{Repository: repo, Workflow: workflow, FlakyRun: 18_402_771_935, FlakyAttempt: 1, WastedUSD: wasted}, monthly,
-			map[string]float64{"job_runs": runs, "job_failures": failures, "flaky_runs": flaky, "job_minutes": minutes, "wasted_minutes": wastedMin})
-	}
-	return []*Resource{
-		job("acme/shop", "ci.yml", "CI", "e2e (chromium)", 98.26, 14.08, 268, 47, 31, 7_536, 1_080),
-		job("acme/shop", "ci.yml", "CI", "unit", 13.98, 0, 241, 9, 0, 1_072, 0),
-		job("acme/ios-app", "build.yml", "Build", "ui-tests", 389.70, 37.99, 112, 19, 8, 2_891, 282),
-		job("acme/payments", "ci.yml", "CI", "integration", 41.72, 0.86, 160, 6, 2, 3_200, 66),
-	}
-}
-
-func demoTrivy() []*Resource {
-	scan := func(image string, critical, high, medium, low, fixable, misconfigurations, secrets, age float64) *Resource {
-		return &Resource{Kind: KindSecurityScan, Provider: ProviderTrivy, Type: "container_image", ID: image, Name: image, findingID: "trivy/" + image,
-			Metrics: map[string]float64{"critical": critical, "high": high, "medium": medium, "low": low, "fixable": fixable,
-				"misconfigurations": misconfigurations, "secrets": secrets, "report_age_days": age}}
-	}
-	return []*Resource{
-		scan("registry.acme.dev/shop/checkout-api:4.18.2", 0, 3, 21, 48, 2, 1, 0, 1),
-		scan("registry.acme.dev/legacy/billing-batch:2.0.7", 6, 41, 133, 212, 38, 3, 1, 1),
-		scan("registry.acme.dev/ml/embedding-svc:1.9.0", 1, 12, 60, 95, 9, 0, 0, 6),
 	}
 }

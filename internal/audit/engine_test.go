@@ -2,16 +2,13 @@ package audit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"k8s.io/apimachinery/pkg/runtime"
-	k8stesting "k8s.io/client-go/testing"
-	metricsfake "k8s.io/metrics/pkg/client/clientset/versioned/fake"
 
 	"github.com/torqbit/torqbit/internal/config"
 	"github.com/torqbit/torqbit/internal/rules"
@@ -87,17 +84,6 @@ func TestThresholdPrecedence(t *testing.T) {
 	}
 }
 
-func TestConfigFloorZeroKeepsDefault(t *testing.T) {
-	set, _ := LoadBuiltinRules()
-	if err := ApplyConfig(set, parseAudit(t, "audit: {kubernetes: {headroom_percent: 0, min_memory_mib: 0}}"), nil); err != nil {
-		t.Fatal(err)
-	}
-	r := set.Get("K8S-01")
-	if r.Param("headroom_pct") != 0 || r.Param("min_memory_mib") != 32 {
-		t.Errorf("params %v", r.Params)
-	}
-}
-
 func TestUserRuleSeverityFixAndDisable(t *testing.T) {
 	e, err := NewEngine(EngineOptions{Rules: userRules(t, "id: CLOUD-01\nseverity: high\nfixes: {aws: {action: 'Ask {{.id}}', command: 'echo {{quote .name}}'}}\n")})
 	if err != nil {
@@ -141,15 +127,22 @@ func TestFingerprints(t *testing.T) {
 	}
 }
 
+// unmeasured lists two VMs and then fails to read their CPU.
+type unmeasured struct{}
+
+func (unmeasured) Name() Provider         { return ProviderAWS }
+func (unmeasured) Detect() (bool, string) { return true, "" }
+func (unmeasured) Discover(context.Context) (*Inventory, error) {
+	a, b := awsVM("1", "us-east-1", "i-a", "a", "m5.large"), awsVM("1", "us-east-1", "i-b", "b", "m5.large")
+	a.NoData, b.NoData = true, true
+	return &Inventory{Resources: []*Resource{a, b}, Scopes: []Scope{{Kind: KindVM}}}, nil
+}
+func (unmeasured) Metrics(context.Context, []*Resource) error { return errors.New("cloudwatch down") }
+
 // When measuring fails, resources are still listed but marked unmeasured, so
 // the store does not take silence for a fix.
 func TestFailedMetricsLeaveResourcesUnjudged(t *testing.T) {
-	s := k8sFixture(t, config.Default().Audit.Kubernetes)
-	mc := metricsfake.NewSimpleClientset()
-	mc.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("down") })
-	s.metrics = mc
-	// Explicit: the machine running the test may have no kubeconfig.
-	sum := Run(t.Context(), []Scanner{NewScanner(s, defaultEngine())}, RunOptions{Explicit: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	sum := Run(t.Context(), []Scanner{NewScanner(unmeasured{}, defaultEngine())}, RunOptions{Explicit: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if sum.Providers[0].Status != StatusError || len(sum.Findings) != 0 {
 		t.Fatalf("status %+v, %d findings", sum.Providers[0], len(sum.Findings))
 	}

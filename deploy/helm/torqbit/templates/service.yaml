@@ -9,9 +9,6 @@ spec:
   selector:
     {{- include "torqbit.selectorLabels" . | nindent 4 }}
   ports:
-    - name: gateway
-      port: {{ .Values.service.gatewayPort }}
-      targetPort: gateway
     - name: metrics
       port: {{ .Values.service.metricsPort }}
       targetPort: metrics

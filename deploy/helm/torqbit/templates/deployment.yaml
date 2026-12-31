@@ -30,6 +30,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "torqbit.serviceAccountName" . }}
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -75,8 +76,6 @@ spec:
                 optional: true
           {{- end }}
           ports:
-            - name: gateway
-              containerPort: 8080
             - name: metrics
               containerPort: 9090
             {{- if .Values.ui.enabled }}
@@ -84,7 +83,7 @@ spec:
               containerPort: 8081
             {{- end }}
           readinessProbe:
-            httpGet: {path: /readyz, port: gateway}
+            httpGet: {path: /healthz, port: metrics}
             periodSeconds: 10
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}

@@ -1,5 +1,5 @@
-// Package audit detects idle and over-provisioned infrastructure across
-// Kubernetes and cloud providers. Every scanner is strictly read-only: it
+// Package audit detects idle and over-provisioned cloud infrastructure and
+// AI deployments. Every scanner is strictly read-only: it
 // emits recommendations and ready-to-run commands but never applies them.
 package audit
 
@@ -24,17 +24,13 @@ type Provider string
 
 // Known providers.
 const (
-	ProviderK8s   Provider = "k8s"
 	ProviderAWS   Provider = "aws"
 	ProviderGCP   Provider = "gcp"
 	ProviderDO    Provider = "do"
 	ProviderAzure Provider = "azure"
-	ProviderAI    Provider = "ai"
 
 	ProviderLiteLLM Provider = "litellm"
 	ProviderVLLM    Provider = "vllm"
-	ProviderGitHub  Provider = "github"
-	ProviderTrivy   Provider = "trivy"
 )
 
 // Category classifies a finding.
@@ -42,16 +38,12 @@ type Category string
 
 // Finding categories.
 const (
-	CategoryPodRightsizing  Category = "pod-rightsizing"
-	CategoryNodeIdle        Category = "node-consolidation"
-	CategoryVMIdle          Category = "vm-downsize"
-	CategoryDatabaseIdle    Category = "database-downsize"
-	CategoryOrphanedVolume  Category = "orphaned-volume"
-	CategoryAIModelOverkill Category = "ai-model-downgrade"
-	CategoryAIUncached      Category = "ai-uncached-prompt"
-	CategoryAIKeyBudget     Category = "ai-key-without-budget"
-	CategoryAIAgentOutlier  Category = "ai-agent-outlier"
-	CategoryCIFlaky         Category = "ci-flaky-job"
+	CategoryVMIdle         Category = "vm-downsize"
+	CategoryDatabaseIdle   Category = "database-downsize"
+	CategoryOrphanedVolume Category = "orphaned-volume"
+	CategoryAIUncached     Category = "ai-uncached-prompt"
+	CategoryAIKeyBudget    Category = "ai-key-without-budget"
+	CategoryAIAgentOutlier Category = "ai-agent-outlier"
 )
 
 // Severity is derived from monthly savings.
@@ -81,37 +73,18 @@ type ActionKind string
 
 // Action kinds.
 const (
-	ActionK8sPatch ActionKind = "k8s-patch"
-	ActionCLI      ActionKind = "cli"
-	ActionConfig   ActionKind = "config"
+	ActionCLI    ActionKind = "cli"
+	ActionConfig ActionKind = "config"
 )
 
 // DownsizeAction is a concrete, reviewable change that realizes a saving.
 type DownsizeAction struct {
 	Kind        ActionKind `json:"kind"`
 	Description string     `json:"description"`
-	// Command is a shell command (kubectl, aws, gcloud, doctl).
+	// Command is a shell command (aws, gcloud, az, doctl).
 	Command string `json:"command,omitempty"`
-	// Patch is set for ActionK8sPatch.
-	Patch *K8sPatch `json:"patch,omitempty"`
 	// Destructive marks commands that delete data; review before running.
 	Destructive bool `json:"destructive,omitempty"`
-}
-
-// Resources is a CPU/memory pair.
-type Resources struct {
-	CPUMilli  int64 `json:"cpu_millicores"`
-	MemoryMiB int64 `json:"memory_mib"`
-}
-
-// K8sPatch describes a container resources.requests change on a workload.
-type K8sPatch struct {
-	Namespace   string    `json:"namespace"`
-	Kind        string    `json:"kind"` // Deployment, StatefulSet, DaemonSet
-	Name        string    `json:"name"`
-	Container   string    `json:"container"`
-	Current     Resources `json:"current_requests"`
-	Recommended Resources `json:"recommended_requests"`
 }
 
 // WasteFinding is one actionable cost-saving opportunity.
@@ -120,12 +93,11 @@ type WasteFinding struct {
 	Provider          Provider           `json:"provider"`
 	Category          Category           `json:"category"`
 	Severity          Severity           `json:"severity"`
-	Account           string             `json:"account,omitempty"` // AWS account, GCP project, cluster
+	Account           string             `json:"account,omitempty"` // AWS account, GCP project, Azure subscription
 	Region            string             `json:"region,omitempty"`
 	ResourceType      string             `json:"resource_type"`
 	ResourceID        string             `json:"resource_id"`
 	ResourceName      string             `json:"resource_name,omitempty"`
-	Namespace         string             `json:"namespace,omitempty"`
 	Current           string             `json:"current"`
 	Recommended       string             `json:"recommended"`
 	Utilization       string             `json:"utilization,omitempty"`

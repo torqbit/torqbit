@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,13 +12,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/torqbit/torqbit/internal/audit"
-	"github.com/torqbit/torqbit/internal/gateway"
 )
 
 // SchemaVersion identifies the payload format.
@@ -31,46 +28,26 @@ const maxQueuedBatches = 60
 
 // ShipperConfig configures the shipper.
 type ShipperConfig struct {
-	URL       string // base URL; payloads go to {URL}/v1/ingest
-	Token     string
-	Cluster   string
-	Version   string
-	Interval  time.Duration
-	Anonymize bool
-	Client    *http.Client
-	Logger    *slog.Logger
+	URL      string // base URL; payloads go to {URL}/v1/ingest
+	Token    string
+	Cluster  string
+	Version  string
+	Interval time.Duration
+	Client   *http.Client
+	Logger   *slog.Logger
 }
 
-// Shipper aggregates gateway counters and audit totals and uploads them in
-// batches. It never sees prompt text: gateway.RequestEvent carries none, and
-// audit data is reduced to totals before shipping.
+// Shipper uploads audit totals in batches. Audit data is reduced to totals
+// before shipping: no resource IDs or names leave the network.
 type Shipper struct {
 	cfg  ShipperConfig
-	key  []byte
 	log  *slog.Logger
 	http *http.Client
 
 	mu          sync.Mutex
 	windowStart time.Time
-	rows        map[rowKey]*GatewayRow
 	auditAgg    *AuditAggregate
 	queue       [][]byte
-}
-
-type rowKey struct{ team, model string }
-
-// GatewayRow is the aggregated usage of one (team, model) in a window.
-type GatewayRow struct {
-	Team             string  `json:"team"`
-	Model            string  `json:"model"`
-	Requests         int64   `json:"requests"`
-	Errors           int64   `json:"errors"`
-	PromptTokens     int64   `json:"prompt_tokens"`
-	CompletionTokens int64   `json:"completion_tokens"`
-	CostUSD          float64 `json:"cost_usd"`
-	Throttled        int64   `json:"throttled"`
-	Fallbacks        int64   `json:"fallbacks"`
-	CacheHits        int64   `json:"cache_hits"`
 }
 
 // AuditAggregate is the anonymized audit summary.
@@ -91,7 +68,6 @@ type Payload struct {
 	AgentVersion string          `json:"agent_version"`
 	WindowStart  time.Time       `json:"window_start"`
 	WindowEnd    time.Time       `json:"window_end"`
-	Gateway      []GatewayRow    `json:"gateway,omitempty"`
 	Audit        *AuditAggregate `json:"audit,omitempty"`
 }
 
@@ -109,70 +85,11 @@ func NewShipper(c ShipperConfig) *Shipper {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
-	// Team names are HMAC'd. TORQBIT_ANON_SALT, if set, is a secret the
-	// cloud never sees, making hashes irreversible even by Torqbit Cloud.
-	salt := os.Getenv("TORQBIT_ANON_SALT")
-	if salt == "" {
-		salt = c.Token + "|" + c.Cluster
-	}
-	return &Shipper{cfg: c, key: []byte(salt), log: c.Logger, http: c.Client, rows: map[rowKey]*GatewayRow{}, windowStart: time.Now().UTC()}
+	return &Shipper{cfg: c, log: c.Logger, http: c.Client, windowStart: time.Now().UTC()}
 }
-
-func (s *Shipper) anon(v string) string {
-	if !s.cfg.Anonymize || v == "" {
-		return v
-	}
-	m := hmac.New(sha256.New, s.key)
-	m.Write([]byte(v))
-	return "t_" + hex.EncodeToString(m.Sum(nil))[:16]
-}
-
-func (s *Shipper) row(team, model string) *GatewayRow {
-	k := rowKey{team, model}
-	r, ok := s.rows[k]
-	if !ok {
-		r = &GatewayRow{Team: s.anon(team), Model: model}
-		s.rows[k] = r
-	}
-	return r
-}
-
-// RequestCompleted implements gateway.Recorder.
-func (s *Shipper) RequestCompleted(e gateway.RequestEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.row(e.Team, e.Model)
-	r.Requests++
-	if e.Status >= 400 {
-		r.Errors++
-	}
-	r.PromptTokens += e.PromptTokens
-	r.CompletionTokens += e.CompletionTokens
-	r.CostUSD += e.CostUSD
-	if e.Cached {
-		r.CacheHits++
-	}
-}
-
-// Throttled implements gateway.Recorder.
-func (s *Shipper) Throttled(team, model string, _ gateway.LimitKind) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.row(team, model).Throttled++
-}
-
-// Fallback implements gateway.Recorder.
-func (s *Shipper) Fallback(team, from, _ string, _ gateway.LimitKind) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.row(team, from).Fallbacks++
-}
-
-// CacheLookup implements gateway.Recorder (counted per team in RequestCompleted).
-func (s *Shipper) CacheLookup(bool) {}
 
 // ObserveAudit records the latest audit as totals only: no resource IDs,
-// names or namespaces leave the cluster.
+// names leave the network.
 func (s *Shipper) ObserveAudit(sum *audit.AuditSummary) {
 	a := &AuditAggregate{
 		GeneratedAt: sum.GeneratedAt, TotalMonthlySavingsUSD: sum.TotalMonthlySavingsUSD, TotalMonthlyCostUSD: sum.TotalMonthlyCostUSD,
@@ -205,11 +122,8 @@ func (s *Shipper) cut() *Payload {
 		Schema: SchemaVersion, ClusterID: s.anonCluster(), AgentVersion: s.cfg.Version,
 		WindowStart: s.windowStart, WindowEnd: now, Audit: s.auditAgg,
 	}
-	for _, r := range s.rows {
-		p.Gateway = append(p.Gateway, *r)
-	}
-	s.rows, s.auditAgg, s.windowStart = map[rowKey]*GatewayRow{}, nil, now
-	if len(p.Gateway) == 0 && p.Audit == nil {
+	s.auditAgg, s.windowStart = nil, now
+	if p.Audit == nil {
 		return nil
 	}
 	return p
@@ -225,7 +139,7 @@ func (s *Shipper) Run(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	s.log.Info("cloud telemetry enabled (aggregated metadata only)", "url", s.cfg.URL, "interval", s.cfg.Interval, "anonymize_teams", s.cfg.Anonymize)
+	s.log.Info("cloud telemetry enabled (aggregated metadata only)", "url", s.cfg.URL, "interval", s.cfg.Interval)
 	t := time.NewTicker(s.cfg.Interval)
 	defer t.Stop()
 	for {
