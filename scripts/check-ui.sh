@@ -21,7 +21,7 @@ die() { echo "check-ui: $*" >&2; cat "$dir/log" >&2 || true; exit 1; }
 
 echo 'server: {listen: "127.0.0.1:18481"}' > "$dir/config.yaml"
 "$bin" serve --demo --config "$dir/config.yaml" --data-dir "$dir/data" \
-  --listen 127.0.0.1:18480 --metrics-listen 127.0.0.1:18490 > "$dir/log" 2>&1 &
+  --metrics-listen 127.0.0.1:18490 > "$dir/log" 2>&1 &
 pid=$!
 
 for _ in $(seq 1 60); do

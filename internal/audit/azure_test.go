@@ -282,7 +282,8 @@ func fakeARM(t *testing.T) *httptest.Server {
 	t.Helper()
 	vmID := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-idle"
 	busyID := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-busy"
-	created := time.Now().AddDate(0, -3, 0).Format(time.RFC3339)
+	// A fixed number of days, not months: the golden file records the age in days.
+	created := time.Now().AddDate(0, 0, -91).Format(time.RFC3339)
 	vmBase := "/subscriptions/" + fakeSub + "/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/"
 	accountID := func(name string) string {
 		return "/subscriptions/" + fakeSub + "/resourceGroups/rg-data/providers/Microsoft.Storage/storageAccounts/" + name

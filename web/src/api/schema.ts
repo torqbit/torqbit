@@ -582,7 +582,7 @@ export interface operations {
             query?: {
                 /** @description Default is open. */
                 status?: components["schemas"]["FindingStatus"];
-                /** @description Area of the rule, for example cloud, k8s or ai. */
+                /** @description Area of the rule, cloud or ai. */
                 area?: string;
                 severity?: components["schemas"]["Severity"];
                 /** @description Rule id. */
