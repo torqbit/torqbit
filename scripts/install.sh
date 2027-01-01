@@ -50,16 +50,30 @@ TORQBIT_REPO (default torqbit/torqbit), TORQBIT_DOWNLOAD_URL (mirror).
 USAGE
 }
 
-# fetch URL FILE. HTTPS only, except for a mirror on localhost.
+# fetch URL FILE [progress]. HTTPS only, except for a mirror on localhost.
+# With "progress", a progress bar is drawn on stderr when it is a terminal.
 fetch() {
 	case $1 in
 	http://localhost[:/]* | http://127.0.0.1[:/]*) proto='=http,https' ;;
 	*) proto='=https' ;;
 	esac
+	f_bar=0
+	[ "${3:-}" = progress ] && [ -t 2 ] && f_bar=1
 	if has curl; then
-		curl -fsSL --retry 3 --proto "$proto" -o "$2" "$1"
+		if [ "$f_bar" = 1 ]; then
+			curl -fSL --progress-bar --retry 3 --proto "$proto" -o "$2" "$1"
+		else
+			curl -fsSL --retry 3 --proto "$proto" -o "$2" "$1"
+		fi
 	elif has wget; then
-		case $proto in *http,*) wget -q -O "$2" "$1" ;; *) wget -q --https-only -O "$2" "$1" ;; esac
+		f_opts=-q
+		if [ "$f_bar" = 1 ]; then
+			# GNU wget 1.16+ draws a bar with --show-progress; others do without -q.
+			if wget --help 2>&1 | grep -q -- --show-progress; then f_opts="-q --show-progress"; else f_opts=""; fi
+		fi
+		case $proto in *http,*) ;; *) f_opts="$f_opts --https-only" ;; esac
+		# shellcheck disable=SC2086 # f_opts is a list of options
+		wget $f_opts -O "$2" "$1"
 	else
 		die "curl or wget is required"
 	fi
@@ -155,6 +169,28 @@ pick_dir() {
 	mkdir -p "$dir" 2>/dev/null || true
 }
 
+# next_steps prints what to run after installing.
+next_steps() {
+	cat >&2 <<'NEXT'
+
+Next steps
+
+  Audit from the terminal, without the web interface:
+    torqbit audit --demo       # a report from built-in demo data
+    torqbit audit              # a report of your own cloud accounts
+
+  Start the server and web interface with demo data:
+    torqbit serve --demo --data-dir ./torqbit-demo
+    # open http://127.0.0.1:8081 and sign in with the password in
+    # ./torqbit-demo/admin-password
+
+  Connect your cloud accounts (read-only access is enough):
+    AWS           https://torqbit.com/docs/credentials/aws-gcp#aws
+    Google Cloud  https://torqbit.com/docs/credentials/aws-gcp#gcp
+    Azure         https://torqbit.com/docs/credentials/azure
+NEXT
+}
+
 main() {
 	version=${TORQBIT_VERSION:-}
 	dir=${TORQBIT_INSTALL_DIR:-}
@@ -196,7 +232,7 @@ main() {
 	base="${base%/}/download/$version"
 
 	log "Installing torqbit $version for $os/$arch"
-	fetch "$base/$name.$ext" "$tmp/$name.$ext" ||
+	fetch "$base/$name.$ext" "$tmp/$name.$ext" progress ||
 		die "download failed: $base/$name.$ext (does release $version have a $os/$arch build?)"
 	fetch "$base/${BINARY}_${num}_checksums.txt" "$tmp/checksums.txt" ||
 		die "download failed: $base/${BINARY}_${num}_checksums.txt"
@@ -231,8 +267,7 @@ main() {
 		esac
 		;;
 	esac
-	log ""
-	log "Try it:  torqbit audit --demo"
+	next_steps
 }
 
 main "$@"

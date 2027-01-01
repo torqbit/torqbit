@@ -25,6 +25,43 @@
     $repo = if ($env:TORQBIT_REPO) { $env:TORQBIT_REPO } else { 'torqbit/torqbit' }
     $binary = 'torqbit'
 
+    # Save-WithProgress URL FILE: downloads in chunks and draws a progress bar.
+    # Invoke-WebRequest's own bar makes downloads many times slower on
+    # PowerShell 5.1, so it stays off and this one updates at most once per percent.
+    function Save-WithProgress([string]$url, [string]$file) {
+        $req = [Net.HttpWebRequest]::Create($url)
+        $req.UserAgent = 'torqbit-installer'
+        $resp = $req.GetResponse()
+        try {
+            $total = $resp.ContentLength
+            $in = $resp.GetResponseStream()
+            $out = [IO.File]::Create($file)
+            try {
+                $buf = New-Object byte[] 65536
+                $done = [long]0
+                $shown = -1
+                $activity = "Downloading $(Split-Path -Leaf $file)"
+                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $out.Write($buf, 0, $n)
+                    $done += $n
+                    if ($total -gt 0) {
+                        $pct = [int][Math]::Floor($done * 100 / $total)
+                        if ($pct -ne $shown) {
+                            $shown = $pct
+                            $status = '{0:N1} of {1:N1} MB' -f ($done / 1MB), ($total / 1MB)
+                            Write-Progress -Activity $activity -Status $status -PercentComplete $pct
+                        }
+                    }
+                }
+            } finally {
+                $out.Close()
+                $in.Close()
+            }
+        } finally {
+            $resp.Close()
+        }
+    }
+
     function Fail([string]$msg) {
         Write-Host "torqbit install: error: $msg" -ForegroundColor Red
         throw $msg
@@ -81,9 +118,13 @@
         $zip = Join-Path $tmp "$name.zip"
         $sums = Join-Path $tmp 'checksums.txt'
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri "$base/$name.zip" -OutFile $zip
+            $ProgressPreference = 'Continue'
+            Save-WithProgress "$base/$name.zip" $zip
         } catch {
             Fail "download failed: $base/$name.zip (does release $version have a windows/$arch build?)"
+        } finally {
+            Write-Progress -Activity "Downloading $name.zip" -Completed
+            $ProgressPreference = 'SilentlyContinue'
         }
         try {
             Invoke-WebRequest -UseBasicParsing -Uri "$base/${binary}_${num}_checksums.txt" -OutFile $sums
@@ -124,8 +165,24 @@
         $installed = & $target version 2>$null
         if (-not $installed) { $installed = "torqbit $version" }
         Write-Host "Installed $installed to $target"
-        Write-Host ""
-        Write-Host "Try it:  torqbit audit --demo"
+        Write-Host @'
+
+Next steps
+
+  Audit from the terminal, without the web interface:
+    torqbit audit --demo       # a report from built-in demo data
+    torqbit audit              # a report of your own cloud accounts
+
+  Start the server and web interface with demo data:
+    torqbit serve --demo --data-dir .\torqbit-demo
+    # open http://127.0.0.1:8081 and sign in with the password in
+    # .\torqbit-demo\admin-password
+
+  Connect your cloud accounts (read-only access is enough):
+    AWS           https://torqbit.com/docs/credentials/aws-gcp#aws
+    Google Cloud  https://torqbit.com/docs/credentials/aws-gcp#gcp
+    Azure         https://torqbit.com/docs/credentials/azure
+'@
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
