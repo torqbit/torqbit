@@ -20,8 +20,7 @@ Run the command for your operating system. It downloads Torqbit, verifies it and
 | Linux (any distribution, x86-64 or ARM64) | `curl -fsSL https://get.torqbit.com \| sh`       |
 | Windows 10 or 11 (in PowerShell)          | `irm https://get.torqbit.com/install.ps1 \| iex` |
 
-> [!NOTE]
-> The latest release, v0.1.0-rc1, is a pre-release, and these commands install only full releases. Until the first full release is out, download v0.1.0-rc1 from [Manual download](#manual-download).
+These commands always install the latest full release (pre-releases are skipped). To pin a version, use `sh -s -- --version v0.2.0` on macOS and Linux, or set `$env:TORQBIT_VERSION = "v0.2.0"` before the PowerShell command.
 
 Check that it works:
 
@@ -140,26 +139,26 @@ If PowerShell blocks scripts, run `Set-ExecutionPolicy -Scope CurrentUser Remote
 
 ### Manual download
 
-The latest release is [v0.1.0-rc1](https://github.com/torqbit/torqbit/releases/tag/v0.1.0-rc1), a pre-release. Download the file for your system:
+The latest release is [v0.2.0](https://github.com/torqbit/torqbit/releases/tag/v0.2.0). Download the file for your system:
 
 | OS      | CPU                                       | File                                                                                                                                   |
 | ------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS   | Apple Silicon                             | [`torqbit_0.1.0-rc1_darwin_arm64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_darwin_arm64.tar.gz) |
-| macOS   | Intel                                     | [`torqbit_0.1.0-rc1_darwin_amd64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_darwin_amd64.tar.gz) |
-| Linux   | x86-64                                    | [`torqbit_0.1.0-rc1_linux_amd64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_linux_amd64.tar.gz)   |
-| Linux   | ARM64 (Graviton, Raspberry Pi 4/5 64-bit) | [`torqbit_0.1.0-rc1_linux_arm64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_linux_arm64.tar.gz)   |
-| Windows | x86-64                                    | [`torqbit_0.1.0-rc1_windows_amd64.zip`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_windows_amd64.zip)     |
-| Windows | ARM64                                     | [`torqbit_0.1.0-rc1_windows_arm64.zip`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_windows_arm64.zip)     |
-| all     | SHA-256 checksums                         | [`torqbit_0.1.0-rc1_checksums.txt`](https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_checksums.txt)             |
+| macOS   | Apple Silicon                             | [`torqbit_0.2.0_darwin_arm64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_darwin_arm64.tar.gz) |
+| macOS   | Intel                                     | [`torqbit_0.2.0_darwin_amd64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_darwin_amd64.tar.gz) |
+| Linux   | x86-64                                    | [`torqbit_0.2.0_linux_amd64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_linux_amd64.tar.gz)   |
+| Linux   | ARM64 (Graviton, Raspberry Pi 4/5 64-bit) | [`torqbit_0.2.0_linux_arm64.tar.gz`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_linux_arm64.tar.gz)   |
+| Windows | x86-64                                    | [`torqbit_0.2.0_windows_amd64.zip`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_windows_amd64.zip)     |
+| Windows | ARM64                                     | [`torqbit_0.2.0_windows_arm64.zip`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_windows_arm64.zip)     |
+| all     | SHA-256 checksums                         | [`torqbit_0.2.0_checksums.txt`](https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_checksums.txt)             |
 
 On Linux (x86-64), for example:
 
 ```bash
-curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_linux_amd64.tar.gz
-curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v0.1.0-rc1/torqbit_0.1.0-rc1_checksums.txt
-sha256sum --ignore-missing -c torqbit_0.1.0-rc1_checksums.txt   # macOS: shasum -a 256 --ignore-missing -c ...
-tar -xzf torqbit_0.1.0-rc1_linux_amd64.tar.gz
-sudo install -m 755 torqbit_0.1.0-rc1_linux_amd64/torqbit /usr/local/bin/torqbit
+curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_linux_amd64.tar.gz
+curl -fsSLO https://github.com/torqbit/torqbit/releases/download/v0.2.0/torqbit_0.2.0_checksums.txt
+sha256sum --ignore-missing -c torqbit_0.2.0_checksums.txt   # macOS: shasum -a 256 --ignore-missing -c ...
+tar -xzf torqbit_0.2.0_linux_amd64.tar.gz
+sudo install -m 755 torqbit_0.2.0_linux_amd64/torqbit /usr/local/bin/torqbit
 ```
 
 On macOS, if you downloaded the archive with a browser, Gatekeeper may block the unsigned binary. Allow it with `xattr -d com.apple.quarantine /usr/local/bin/torqbit`. Installs through `curl` aren't affected.

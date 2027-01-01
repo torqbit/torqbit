@@ -3,7 +3,7 @@ name: torqbit
 description: Finds idle and oversized cloud resources and wasteful AI use, read-only, with a web interface
 type: application
 version: 0.3.0
-appVersion: "0.1.0"
+appVersion: "0.2.0"
 keywords: [finops, cloud, cost, llm, rightsizing]
 home: https://github.com/torqbit/torqbit
 sources: [https://github.com/torqbit/torqbit]

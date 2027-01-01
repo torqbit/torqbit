@@ -40,13 +40,30 @@
 
     $version = $env:TORQBIT_VERSION
     if (-not $version -or $version -eq 'latest') {
+        $version = $null
+        # The /releases/latest page redirects to /releases/tag/<tag>; reading the
+        # redirect avoids the GitHub API's 60 requests/hour limit.
         try {
-            $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'torqbit-installer' } `
-                -Uri "https://api.github.com/repos/$repo/releases/latest"
-            $version = $release.tag_name
-        } catch {
-            Fail "could not find a release of $repo. Is one published at https://github.com/$repo/releases ?"
+            $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+            $req.Method = 'HEAD'
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = 'torqbit-installer'
+            $resp = $req.GetResponse()
+            try {
+                $location = $resp.Headers['Location']
+                if ($location -match '/releases/tag/([^/?#]+)$') { $version = $Matches[1] }
+            } finally { $resp.Close() }
+        } catch { }
+        if (-not $version) {
+            try {
+                $release = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'torqbit-installer' } `
+                    -Uri "https://api.github.com/repos/$repo/releases/latest"
+                $version = $release.tag_name
+            } catch {
+                Fail "could not find a release of $repo. Is one published at https://github.com/$repo/releases ?"
+            }
         }
+        if (-not $version) { Fail "could not determine the latest release of $repo" }
     }
     if (-not $version.StartsWith('v')) { $version = "v$version" }
     $num = $version.Substring(1)
