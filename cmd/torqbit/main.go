@@ -390,6 +390,7 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	var c common
 	c.register(fs, "info")
+	listen := fs.String("listen", "", "web interface and API listen address; 0.0.0.0:8081 to reach it from other machines or a container's published port (default from config, 127.0.0.1:8081)")
 	metricsListen := fs.String("metrics-listen", "", "metrics listen address (default from config, :9090)")
 	interval := fs.Duration("audit-interval", 0, "time between audits (default from config, 6h)")
 	providers := fs.String("providers", "", "comma-separated providers to audit (default auto-detect)")
@@ -401,6 +402,12 @@ func cmdServe(ctx context.Context, args []string, stderr io.Writer) error {
 	rt, err := setup(c)
 	if err != nil {
 		return err
+	}
+	if *listen != "" {
+		if _, _, err := net.SplitHostPort(*listen); err != nil {
+			return fmt.Errorf("--listen %q must be an address such as 127.0.0.1:8081 or 0.0.0.0:8081", *listen)
+		}
+		rt.cfg.Server.Listen = *listen
 	}
 	if *metricsListen != "" {
 		rt.cfg.Telemetry.MetricsListen = *metricsListen

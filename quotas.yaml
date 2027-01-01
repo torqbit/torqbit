@@ -82,7 +82,8 @@ server:
   # Keep a history of findings in an SQLite database in this directory.
   # Empty = off. Also: --data-dir or TORQBIT_DATA_DIR.
   data_dir: ""
-  # Address of the API, which `serve` opens when data_dir is set.
+  # Address of the web interface and API, which `serve` opens when data_dir
+  # is set. 0.0.0.0:8081 to reach it from outside a container. Also: --listen.
   listen: 127.0.0.1:8081
   # File with the admin password, e.g. a mounted Secret; or set
   # TORQBIT_ADMIN_PASSWORD. If neither is set, a password is generated in

@@ -533,7 +533,7 @@ By default, nothing is stored. With `--data-dir <directory>` (or `TORQBIT_DATA_D
 
 ### Web interface
 
-`torqbit serve` with a data directory also opens a web interface on `127.0.0.1:8081` (`server.listen`):
+`torqbit serve` with a data directory also opens a web interface on `127.0.0.1:8081` (`--listen` or `server.listen`):
 
 ```bash
 torqbit serve --demo --data-dir ./data   # then open http://127.0.0.1:8081
@@ -553,7 +553,13 @@ On Kubernetes, `helm install` prints the `kubectl` command that reads the passwo
 - **Integrations** shows which sources are connected and the read-only access each one needs. For AWS, Google Cloud and Azure, a form writes the settings and commands for you to copy.
 - **Rules** turns rules on and off, and **API tokens** manages access for scripts.
 
-The interface is part of the binary and loads nothing from other servers. In a container, set `server.listen` to `0.0.0.0:8081` to reach it from outside.
+The interface is part of the binary and loads nothing from other servers. In a container, or to reach it from other machines, listen on all interfaces:
+
+```bash
+torqbit serve --demo --data-dir ./data --listen 0.0.0.0:8081
+```
+
+With Docker, publish the port on the host's loopback only, `docker run -p 127.0.0.1:8081:8081 ...`, unless other machines should reach it. Torqbit speaks plain HTTP, so put a TLS proxy in front of it for access over a network.
 
 ### API
 
