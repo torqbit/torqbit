@@ -57,26 +57,72 @@ fetch() {
 	http://localhost[:/]* | http://127.0.0.1[:/]*) proto='=http,https' ;;
 	*) proto='=https' ;;
 	esac
-	f_bar=0
-	[ "${3:-}" = progress ] && [ -t 2 ] && f_bar=1
+	if [ "${3:-}" = progress ] && [ -t 2 ]; then
+		fetch_bar "$1" "$2"
+	else
+		fetch_quiet "$1" "$2"
+	fi
+}
+
+fetch_quiet() {
 	if has curl; then
-		if [ "$f_bar" = 1 ]; then
-			curl -fSL --progress-bar --retry 3 --proto "$proto" -o "$2" "$1"
-		else
-			curl -fsSL --retry 3 --proto "$proto" -o "$2" "$1"
-		fi
+		curl -fsSL --retry 3 --proto "$proto" -o "$2" "$1"
 	elif has wget; then
-		f_opts=-q
-		if [ "$f_bar" = 1 ]; then
-			# GNU wget 1.16+ draws a bar with --show-progress; others do without -q.
-			if wget --help 2>&1 | grep -q -- --show-progress; then f_opts="-q --show-progress"; else f_opts=""; fi
-		fi
-		case $proto in *http,*) ;; *) f_opts="$f_opts --https-only" ;; esac
-		# shellcheck disable=SC2086 # f_opts is a list of options
-		wget $f_opts -O "$2" "$1"
+		case $proto in *http,*) wget -q -O "$2" "$1" ;; *) wget -q --https-only -O "$2" "$1" ;; esac
 	else
 		die "curl or wget is required"
 	fi
+}
+
+# remote_size URL prints the size in bytes of the file at URL, after
+# redirects, or 0 if the server does not say.
+remote_size() {
+	r_head=""
+	if has curl; then
+		r_head=$(curl -fsSIL --proto "$proto" "$1" 2>/dev/null) || r_head=""
+	elif has wget; then
+		r_head=$(wget -q -S --spider "$1" 2>&1) || r_head=""
+	fi
+	printf '%s\n' "$r_head" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }'
+}
+
+# local_size FILE prints the size of FILE in bytes, 0 until it exists.
+local_size() {
+	if [ -f "$1" ]; then wc -c <"$1" | tr -d ' '; else echo 0; fi
+}
+
+# draw_bar DONE TOTAL redraws the progress line on stderr.
+draw_bar() {
+	awk -v d="$1" -v t="$2" 'BEGIN {
+		mb = 1048576
+		if (t > 0) {
+			if (d > t) d = t
+			w = 30; n = int(d * w / t)
+			bar = ""
+			for (i = 0; i < w; i++) bar = bar (i < n ? "#" : "-")
+			printf "\r  [%s] %3d%%  %.1f / %.1f MB ", bar, int(d * 100 / t), d / mb, t / mb
+		} else {
+			printf "\r  %.1f MB ", d / mb
+		}
+	}' >&2
+}
+
+# fetch_bar URL FILE downloads in the background and draws its own bar from
+# the file's size. curl's own bar animates while a redirect is followed and
+# the size is still unknown, which looks broken on GitHub release downloads.
+fetch_bar() {
+	b_total=$(remote_size "$1")
+	fetch_quiet "$1" "$2" &
+	b_pid=$!
+	while kill -0 "$b_pid" 2>/dev/null; do
+		draw_bar "$(local_size "$2")" "$b_total"
+		sleep 0.2 2>/dev/null || sleep 1
+	done
+	b_rc=0
+	wait "$b_pid" || b_rc=$?
+	[ "$b_rc" = 0 ] && draw_bar "$(local_size "$2")" "$b_total"
+	printf '\n' >&2
+	return "$b_rc"
 }
 
 detect_os() {
